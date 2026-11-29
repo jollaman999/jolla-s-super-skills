@@ -1,6 +1,6 @@
 ---
 name: doc-write
-description: 문서가 산출물인 일을 맡는다. 받은 자료를 전부 열어 분석하고, 담당·독자·그림·파일명을 분석 근거와 추천 답을 붙여 한 번에 물은 뒤 쓴다. 그림과 결과물(md·txt·hwp/hwpx·pptx·docx)을 만들고 검증해서 실제 경로로 보고한다. TRIGGER - "문서 써줘", "md 로 뽑아줘", "README 고쳐", "보고서", "계획서", "제안서", "요구사항", "발표 자료", "워크샵", "리뷰 자료", "그림 넣어", "구조도", "메일 초안", "MR 초안", "PR 본문", "Jira 티켓", "Slack 답변", "답할 것 써줘", "명세서", "이 hwp 정리해줘", "요약해줘", "이 글처럼 써줘", hwp·hwpx·pptx·docx 를 쓰거나 고치거나 정리·요약하라고 할 때, 또는 결과물이 사람이 읽을 문서일 때. 말이 아니라 산출물이 문서인지로 가른다. SKIP - 릴리즈 노트(release-cut), 코드 주석, 커밋 메시지, 문서를 만드는 도구·스크립트·코드를 만들 때(design-first), 문서 내용이 지금 코드·동작과 맞는지 확인만 할 때(verify-impl).
+description: 문서가 산출물인 일을 맡는다. 받은 자료를 전부 열어 분석하고, 담당·독자·그림·파일명을 분석 근거와 추천 답을 붙여 한 번에 물은 뒤 쓴다. 그림과 결과물(md·txt·hwp/hwpx·pptx·docx)을 만들고 검증해서 실제 경로로 보고한다. TRIGGER - "문서 써줘", "md 로 뽑아줘", "README 고쳐", "보고서", "계획서", "제안서", "요구사항", "발표 자료", "워크샵", "리뷰 자료", "그림 넣어", "구조도", "메일 초안", "MR 초안", "PR 본문", "Jira 티켓", "Slack 답변", "답할 것 써줘", "명세서", "이 hwp 정리해줘", "요약해줘", "이 글처럼 써줘", "이 문서 검토해줘", "계획서에 틀린 곳 있나", hwp·hwpx·pptx·docx 를 쓰거나 고치거나 정리·요약하라고 할 때, 또는 결과물이 사람이 읽을 문서일 때, 또는 남의 문서 자체에서 고칠 곳을 찾을 때. 말이 아니라 산출물이 문서인지, 검토 대상이 문서 자체인지로 가른다. SKIP - 릴리즈 노트(release-cut), 코드 주석, 커밋 메시지, 문서를 만드는 도구·스크립트·코드를 만들 때(design-first), 문서 내용이 지금 코드·동작과 맞는지 확인만 할 때(verify-impl).
 ---
 
 # doc-write
@@ -18,6 +18,7 @@ description: 문서가 산출물인 일을 맡는다. 받은 자료를 전부 �
 | [`references/figures.md`](references/figures.md) | 그림 원칙, 스타일 사양, 출력별 넣는 법, 검사 |
 | [`references/hwp.md`](references/hwp.md) | why-hwp 로 hwp/hwpx 를 읽고 고치는 순서와 함정 |
 | [`references/office-com.md`](references/office-com.md) | Word COM 으로 docx 를 만들 때의 순서와 함정 |
+| [`references/review.md`](references/review.md) | 남의 문서 검토: 검토 기준과 지적 표 |
 | [`references/formats-submit.md`](references/formats-submit.md) | 제출 양식: 정부과제 보고서·사업계획서·요구사항·제안서·SW 등록 명세서 |
 | [`references/formats-present.md`](references/formats-present.md) | 발표·리뷰: 발표 pptx, 발표·리뷰용 md |
 | [`references/formats-repo.md`](references/formats-repo.md) | repo 문서: 외부 README, 설계 문서, 협업 기관 공유 문서, 개발자 문서 |
@@ -57,6 +58,7 @@ description: 문서가 산출물인 일을 맡는다. 받은 자료를 전부 �
 
 **그림이 없는 초안(메일·MR·Jira·Slack)은 5를 건너뛴다.** 질문도 그 종류에 걸리는 것만 한다 (3단계).
 **붙여 준 샘플처럼 대화창에 정리하는 일은 3을 건너뛰고 5·6도 없다** (3단계 예외).
+**남의 문서 검토만이면 1 다음에 `review.md` 로 가고 3~6이 없다** (3단계 예외).
 
 ## 0. 동시 세션 확인
 
@@ -142,6 +144,7 @@ WH=$(bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh --which) || echo "
 | 경우 | 대신 할 것 |
 |------|------------|
 | 붙여 준 샘플처럼 대화창에 정리 ("이 글처럼 이 hwp 를 정리해줘") | 샘플의 줄 수·깊이·항목 모양을 맞춘 것만 내고, 덧붙일 말은 끝에 한 줄로 묻는다 (`formats-draft.md` 7절) |
+| 남의 문서 검토만 ("이 계획서 검토해줘", "틀린 곳 있나") | 자료를 전부 연 뒤 `review.md` 의 기준으로 지적 표를 대화창에 낸다. 파일을 만들지 않는다. 고쳐 쓸지는 끝에 한 줄로 묻는다 |
 
 **답을 받으면 첫 줄에 독자와 종류를 한 줄로 알리고 쓴다.**
 

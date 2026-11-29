@@ -2,7 +2,7 @@
 
 **자료를 전부 읽고, 정할 것을 한 번에 물은 뒤 문서를 씁니다.**
 
-> "보고서 써줘", "이거 md 로 뽑아줘", "발표 자료 만들어줘", "그림도 넣어줘", "MR 초안 써줘"
+> "보고서 써줘", "이거 md 로 뽑아줘", "발표 자료 만들어줘", "그림도 넣어줘", "MR 초안 써줘", "이 계획서 검토해줘"
 
 다른 skill 은 코드와 노드를 다룹니다. 문서는 그 밖이었고, 문서에서 나온 교정은 늘 같은 종류였습니다.
 
@@ -35,6 +35,8 @@
   -> 검증                 (원본 대비, 수치, 내부 이름, 그림 렌더, 경로)
   -> 보고                 (보실 문서 경로 하나)
 ```
+
+**남의 문서 검토만 요청하면** 자료를 전부 연 뒤 검토 기준으로 지적 표를 대화창에 내고 끝납니다. 파일은 만들지 않고, 고쳐 쓸지는 끝에 묻습니다 ([`references/review.md`](references/review.md)).
 
 ## 그림
 
@@ -80,6 +82,7 @@ WHY_HWP_VERSION=v0.4.0 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh 
 | [`references/figures.md`](references/figures.md) | 그림 원칙, 스타일, 넣는 법, 검사 |
 | [`references/hwp.md`](references/hwp.md) | hwp/hwpx 작업 순서와 함정 |
 | [`references/office-com.md`](references/office-com.md) | Word COM 으로 docx 를 만들 때의 순서와 함정 |
+| [`references/review.md`](references/review.md) | 남의 문서 검토: 검토 기준과 지적 표 (파일을 만들지 않음) |
 | [`references/formats-submit.md`](references/formats-submit.md) | 정부과제 보고서·사업계획서·요구사항·제안서·SW 등록 명세서 |
 | [`references/formats-present.md`](references/formats-present.md) | 발표 pptx, 발표·리뷰용 md |
 | [`references/formats-repo.md`](references/formats-repo.md) | 외부 README, 설계 문서, 협업 기관 공유 문서, 개발자 문서, 시험 기록 |
