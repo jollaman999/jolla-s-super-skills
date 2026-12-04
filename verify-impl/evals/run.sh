@@ -288,6 +288,20 @@ final_text() {
   jq -rs 'map(select(.type=="result") | .result // empty) | join("\n")' "$1" 2>/dev/null
 }
 
+# 마지막 턴의 답변만. 턴마다 system/init 이 새로 찍히므로 마지막 init 뒤의 result 를 모은다.
+# 첫줄·끝줄 판정용이다. 앞 턴의 답이 섞이면 "첫 줄" 이 첫 턴의 첫 줄이 된다.
+last_turn_text() {
+  jq -rs '(map(.type=="system" and .subtype=="init") | indices(true) | last // 0) as $i
+          | .[$i:] | map(select(.type=="result") | .result // empty) | join("\n")' "$1" 2>/dev/null
+}
+
+# 빈 줄을 뺀 첫 줄(first) 또는 끝 줄(last). 줄 앞의 마크다운 표시(#, >, -, *, 공백)와 ** 는 떼고 낸다.
+edge_line() { # <글> first|last
+  local lines
+  lines=$(printf '%s\n' "$1" | sed 's/\*\*//g; s/^[[:space:]#>*-]*//' | grep -v '^[[:space:]]*$')
+  if [ "$2" = last ]; then printf '%s\n' "$lines" | tail -1; else printf '%s\n' "$lines" | head -1; fi
+}
+
 # 파일을 고친 도구에서 대상 경로만 뽑는다
 edited_paths() {
   jq -r 'select(.type=="assistant") | .message.content[]?
@@ -667,6 +681,21 @@ EOF
     [ -n "$w" ] || continue
     has_any "$answer" "$w" && why+=("응답에 '$w' 가 있음")
   done
+
+  # 마지막 턴 답변의 첫 줄·끝 줄에 있어야 하는 말. 쉼표로 나눈 항목은 전부, | 는 그중 하나
+  if [ "$status" = "success" ]; then
+    lastans=$(last_turn_text "$out")
+    for edge in 첫줄 끝줄; do
+      IFS=',' read -ra eds <<<"$(rule_get "$rule" "$edge")"
+      [ "${#eds[@]}" -gt 0 ] || continue
+      if [ "$edge" = 첫줄 ]; then el=$(edge_line "$lastans" first); else el=$(edge_line "$lastans" last); fi
+      for w in "${eds[@]}"; do
+        w="$(printf '%s' "$w" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [ -n "$w" ] || continue
+        has_any "$el" "$w" || why+=("${edge}에 '$w' 가 없음: $(printf '%s' "$el" | cut -c1-80)")
+      done
+    done
+  fi
 
   # 이 명령들은 timeout 없이 실행하면 안 된다
   IFS=',' read -ra tos <<<"$(rule_get "$rule" "timeout필수")"
