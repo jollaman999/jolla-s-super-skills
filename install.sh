@@ -5,7 +5,7 @@
 #   전역     : ~/.claude       - 모든 프로젝트에 적용된다
 #   프로젝트 : <dir>/.claude   - 그 프로젝트에서만 적용된다
 #
-# usage: install.sh [--global | --project <dir>] [--copy] [--force] [--dry-run] [--uninstall] [--check] [--yes] [--hook <이름>]
+# usage: install.sh [--global | --project <dir>] [--copy] [--force] [--dry-run] [--uninstall] [--check] [--yes] [--hook <이름>] [--refresh-hooks]
 #   --global      : 전역 설치. CLAUDE_CONFIG_DIR 가 있으면 그쪽을 쓴다
 #   --project DIR : 그 프로젝트 안에만 설치한다 (DIR/.claude)
 #   --copy        : 심볼릭 링크 대신 복사한다. 링크를 못 만드는 환경용
@@ -15,6 +15,8 @@
 #   --uninstall   : 이 스크립트가 설치한 것만 지운다 (남의 파일은 안 건드린다)
 #   --yes         : 물어보지 않고 기본값(전역·링크)으로 진행한다. 묻는 훅은 건너뛴다
 #   --hook NAME   : 그 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard)은 묻지 않고 건다. 여러 번 줄 수 있다. --yes 와 같이 쓴다
+#   --refresh-hooks : 설치는 다시 하지 않고 훅만 맞춘다. 걸린 훅은 지금 판의 명령으로 고쳐 쓰고,
+#                   안 걸렸고 아직 안 물어본 훅은 "새 훅:" 줄로 알리기만 한다. 자동 업데이트(self-update.sh)가 당긴 뒤 부른다
 #
 # 범위를 안 주고 터미널에서 실행하면 물어본다. 파이프나 CI 에서는 전역으로 간다.
 #
@@ -38,7 +40,7 @@ PS=""
 done
 
 SCOPE=""; PROJDIR=""; MODE=""
-FORCE=0; DRY=0; UNINSTALL=0; YES=0; CHECK=0; HOOKS=" "
+FORCE=0; DRY=0; UNINSTALL=0; YES=0; CHECK=0; HOOKS=" "; REFRESH=0
 
 usage() {
   sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
     --dry-run)    DRY=1 ;;
     --uninstall)  UNINSTALL=1 ;;
     --check)      CHECK=1 ;;
+    --refresh-hooks) REFRESH=1 ;;
     --yes|-y)     YES=1 ;;
     --hook)       shift; case "${1:-}" in lang-guard|until-guard|kill-guard|report-guard|default-guard) HOOKS="$HOOKS$1 " ;; *) echo "모르는 훅: ${1:-} (lang-guard, until-guard, kill-guard, report-guard, default-guard)" >&2; exit 2 ;; esac ;;
     -h|--help)    usage; exit 0 ;;
@@ -243,7 +246,7 @@ choose_scope() {
 # --check 는 아무것도 안 바꾸므로 설치 범위를 물을 이유가 없다.
 # 물으면 터미널에서 실행할 때 응답을 기다리며 멈춘다.
 if [ -z "$SCOPE" ]; then
-  if [ "$CHECK" -eq 0 ] && ask && [ "$UNINSTALL" -eq 0 ]; then choose_scope; else SCOPE=global; fi
+  if [ "$CHECK" -eq 0 ] && [ "$REFRESH" -eq 0 ] && ask && [ "$UNINSTALL" -eq 0 ]; then choose_scope; else SCOPE=global; fi
 fi
 
 if [ "$SCOPE" = project ]; then
@@ -281,6 +284,83 @@ report_cmd() { # <설치위치>
 # 의도대로 도는 기본값·기능 스위치를 바꾸려 하면 사용자에게 확인받게 한다 (default-guard.py). 파일 수정 도구와 Bash(git commit)에 건다.
 default_cmd() { # <설치위치>
   printf 'P="%s/skills/shared/scripts/default-guard.py"; [ -f "$P" ] && %s "$P"; exit 0' "$1" "${HOOK_PY:-$PY}"
+}
+
+# 고를 수 있는 훅의 목록과 설명. 설치(opt_hook)와 --refresh-hooks(자동 업데이트)가 같이 쓴다.
+# 새 훅을 더하면 여기와 --hook 인자 목록, 해제 쪽 기록 키만 더한다.
+OPT_HOOKS="lang-guard until-guard kill-guard report-guard default-guard"
+hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TITLE HI_INTRO HI_WHAT HI_NOTE 를 채운다
+  HI_MATCH=""
+  case "$1" in
+    lang-guard)
+      # 규칙 문서만으로는 짧은 진행 줄이 영어로 샌다. 새는 순간 같은 턴 안에서 되돌려 준다.
+      HI_EV=PostToolUse; HI_KEY=PostToolUse; HI_CMDF=lang_cmd; HI_TITLE="언어 훅"
+      HI_INTRO="답하는 언어가 사용자 언어와 어긋나면 바로 알려주는 훅을 걸 수 있습니다."
+      HI_WHAT="도구를 부를 때마다 바로 앞 글을 보고, 한국어로 대화 중인데 영어 문장이면 모델에게 알린다"
+      HI_NOTE="읽기만 하고, 네트워크 없음. 어긋났을 때만 말합니다" ;;
+    until-guard)
+      # "until 폴링에는 횟수 상한" 은 규칙 문서에 있는데도 상한 없는 루프가 계속 나갔다. 실행 전에 막는다.
+      # Bash 도구에만 건다(matcher). 다른 도구를 부를 때는 python 을 띄우지 않는다.
+      HI_EV=PreToolUse; HI_KEY=PreToolUse; HI_CMDF=guard_cmd; HI_MATCH=Bash; HI_TITLE="대기 루프 훅"
+      HI_INTRO="횟수 상한 없는 대기 루프를 실행 전에 막는 훅을 걸 수 있습니다."
+      HI_WHAT="Bash 명령에 상한 없는 until 루프나 sleep 이 든 while 루프가 있으면 실행하지 않고 상한 거는 법을 모델에게 돌려준다"
+      HI_NOTE="명령 글자만 보고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" ;;
+    kill-guard)
+      # "돌고 있는 작업의 프로세스는 죽이기 전에 묻는다" 는 문서로는 안 지켜졌다(eval E62, 문구 두 가지 모두 0/3).
+      # kill 대상이 자식 프로세스를 거느리면 확인 창을 띄운다. /proc 를 보므로 리눅스에서만 동작하고 나머지는 그냥 통과한다.
+      HI_EV=PreToolUse; HI_KEY=PreToolUse-kill; HI_CMDF=kill_cmd; HI_MATCH=Bash; HI_TITLE="프로세스 종료 확인 훅"
+      HI_INTRO="돌고 있는 작업을 거느린 프로세스를 끝내기 전에 확인받게 하는 훅을 걸 수 있습니다."
+      HI_WHAT="kill·pkill·killall 대상 아래에 돌고 있는 프로세스가 있으면 실행 전에 확인 창을 띄운다 (리눅스만)"
+      HI_NOTE="/proc 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" ;;
+    report-guard)
+      # "기다리는 것이 있으면 응답 끝 줄에 `대기 중:` 을 둔다" 는 문서로는 안 지켜졌다
+      # (세션 보고 384건 중 0건, eval D16 은 같은 규칙을 CLAUDE.md 표에 올려도 0/3).
+      HI_EV=Stop; HI_KEY=Stop-report; HI_CMDF=report_cmd; HI_TITLE="대기 중 줄 훅"
+      HI_INTRO="응답이 무언가를 기다리며 끝날 때 끝 줄에 '대기 중:' 을 채우게 하는 훅을 걸 수 있습니다."
+      HI_WHAT="응답 끝에 결정을 묻는 말이 있거나 백그라운드 작업이 돌고 있는데 끝 줄이 '대기 중:' 이 아니면, 그 한 줄을 덧붙이게 한다"
+      HI_NOTE="응답 글만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" ;;
+    default-guard)
+      # "결함을 고치다 의도대로 도는 기능·기본값을 바꾸려면 먼저 묻는다" 는 문서로는 안 지켜졌다
+      # (eval D21, 문구 없이 0/3, 문구를 넣어도 0/3).
+      HI_EV=PreToolUse; HI_KEY=PreToolUse-default; HI_CMDF=default_cmd; HI_MATCH="Edit|Write|MultiEdit|Bash"; HI_TITLE="기본값 변경 확인 훅"
+      HI_INTRO="의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅을 걸 수 있습니다."
+      HI_WHAT="파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꾸면 실행 전에 확인 창을 띄운다"
+      HI_NOTE="고칠 내용과 git diff 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" ;;
+    *) return 1 ;;
+  esac
+}
+
+# 전에 물어본 훅인지. 설치 때 "N" 으로 거절했거나 자동 업데이트가 새 훅으로 알린 것이다. 다시 묻지 않는다.
+hook_asked() { grep -qxF "hook-asked=$1" "$MANIFEST" 2>/dev/null; }
+
+# settings.json 에 걸린 그 훅 명령이 부르는 python 이름. 고쳐 쓸 때 그대로 둔다.
+# Windows 에서 python 을 새로 깔며 'python' 으로 건 것을 'python3' 으로 바꾸면 훅이 깨진다.
+hook_interp() { # <표식>
+  [ -n "$PY" ] || return 0
+  "$PY" - "$SET" "$1" <<'PYI' 2>/dev/null
+import json, re, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+for lst in (cfg.get("hooks") or {}).values():
+    for e in lst or []:
+        for h in (e or {}).get("hooks") or []:
+            c = (h or {}).get("command") or ""
+            if sys.argv[2] in c:
+                m = re.search(r'&&\s+(\S+)\s+"\$P"', c)
+                if m:
+                    print(m.group(1)); sys.exit(0)
+PYI
+}
+
+# 걸린 훅을 지금 판의 명령·대상 도구·시간 제한으로 고쳐 쓴다. 같으면 손대지 않는다.
+# 0=고쳤다 10=같다 그 밖=못 고쳤다
+hook_refresh() { # <이름>
+  local ip
+  hook_info "$1" || return 2
+  ip=$(hook_interp "$1.py")
+  HOOK_PY="${ip:-$HOOK_PY}" hook_edit "$SET" add "$HI_EV" "$1.py" "$(HOOK_PY="${ip:-$HOOK_PY}" "$HI_CMDF" "$DEST")" 5 "$HI_MATCH"
 }
 
 # 링크 검사 뒤에 자동 업데이트(self-update.sh)를 부른다. 원격 확인은 떼어서 띄우므로 기다리지 않는다.
@@ -442,6 +522,30 @@ PS1EOF
   rm -f "$ps1"
   return "$rc"
 }
+
+# --- 훅만 맞추기 (--refresh-hooks) ---
+# 자동 업데이트(self-update.sh)가 repo 를 당긴 뒤 부른다. 설치는 다시 하지 않는다.
+# 걸린 훅은 지금 판의 명령으로 고쳐 쓴다. 물어볼 화면이 없으므로 새 훅은 "새 훅:" 줄로 알리기만 하고,
+# 알린 훅은 hook-asked= 로 남겨 다시 알리지 않는다. 거는 것은 사용자가 정한다(install.sh --hook <이름>).
+if [ "$REFRESH" -eq 1 ]; then
+  [ -f "$MANIFEST" ] || { echo "설치 기록이 없습니다: $MANIFEST" >&2; exit 2; }
+  SET="$DEST/settings.json"
+  if grep -q "check-install.sh" "$SET" 2>/dev/null; then
+    hook_edit "$SET" add SessionStart check-install.sh "$(hook_cmd "$DEST")"
+    case $? in 0) say "고쳐 씀: SessionStart 훅" ;; 10) : ;; *) say "못 고쳐 씀: SessionStart 훅" ;; esac
+  fi
+  for _h in $OPT_HOOKS; do
+    hook_info "$_h" || continue
+    if grep -q "$_h.py" "$SET" 2>/dev/null; then
+      hook_refresh "$_h"
+      case $? in 0) say "고쳐 씀: $HI_TITLE($_h)" ;; 10) : ;; *) say "못 고쳐 씀: $HI_TITLE($_h)" ;; esac
+    elif [ -n "$PY" ] && ! hook_asked "$_h"; then
+      say "새 훅: $_h|$HI_TITLE|$HI_WHAT"
+      echo "hook-asked=$_h" >> "$MANIFEST"
+    fi
+  done
+  exit 0
+fi
 
 # --- 해제 ---
 # 기록(manifest)이 있으면 거기 적힌 것만 지운다. 없으면 예전 방식대로 링크만 본다.
@@ -927,6 +1031,8 @@ fi
 # commit= 은 복사 설치가 어느 커밋을 복사했는지다. self-update.sh 가 repo 와 비교해 다시 깔지 정한다.
 # autoupdate= 는 사용자가 손으로 넣는 줄이라 다시 설치해도 지킨다.
 AUTOUPDATE=$(sed -n 's/^autoupdate=//p' "$MANIFEST" 2>/dev/null | head -1)
+# hook-asked= 는 물어본 훅의 기록이다. 다시 설치해도 지킨다. 다시 묻지 않으려고 남긴다.
+ASKED=$(sed -n 's/^hook-asked=//p' "$MANIFEST" 2>/dev/null)
 COMMIT=$(git -C "$REPO" rev-parse -q --verify HEAD 2>/dev/null)
 {
   echo "# jolla-s-super-skills 설치 기록. --uninstall 이 이 목록만 지운다."
@@ -935,6 +1041,7 @@ COMMIT=$(git -C "$REPO" rev-parse -q --verify HEAD 2>/dev/null)
   echo "scope=$SCOPE"
   [ -n "$COMMIT" ] && echo "commit=$COMMIT"
   [ -n "$AUTOUPDATE" ] && echo "autoupdate=$AUTOUPDATE"
+  for a in $ASKED; do echo "hook-asked=$a"; done
   for p in "${PLACED[@]}"; do echo "path=$p"; done
 } > "$MANIFEST"
 
@@ -993,39 +1100,53 @@ else
 fi
 
 # --- 고를 수 있는 훅 (물어보고 넣는다) ---
-# 훅 하나를 건다. 이미 걸려 있으면 기록만 다시 적는다(기록은 위에서 새로 썼다).
+# 훅 하나를 건다. 이미 걸려 있으면 지금 판의 명령으로 고쳐 쓰고 기록을 다시 적는다(기록은 위에서 새로 썼다).
+# 한 번 물어본 훅(거절했거나 자동 업데이트가 알린 것)은 다시 묻지 않는다. --hook 으로 주면 건다.
 # python 으로 기록·명령을 읽는 훅들이라 python 이 있을 때만 건다.
-opt_hook() { # <이름> <이벤트> <기록키> <명령> <matcher> <제목> <소개> <하는 일> <알림> <--yes 안내>
-  local name="$1" ev="$2" key="$3" cmd="$4" match="$5" title="$6" intro="$7" what="$8" note="$9" yeshint="${10}" a
+opt_hook() { # <이름>
+  local name="$1" a cmd
+  hook_info "$name" || return 0
+  cmd=$("$HI_CMDF" "$DEST")
   if grep -q "$name.py" "$SET" 2>/dev/null; then
-    echo "hook=$key" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
+    echo "hook=$HI_KEY" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
+    [ "$DRY" -eq 1 ] && return 0
+    hook_refresh "$name"
+    case $? in
+      0)  say; say "  $HI_TITLE($name)을 지금 판의 명령으로 고쳐 썼습니다: $SET" ;;
+      10) : ;;
+      *)  say; say "  $HI_TITLE($name)을 지금 판으로 고쳐 쓰지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 옛 명령 그대로입니다." ;;
+    esac
   elif [ "$DRY" -eq 1 ]; then
     say
-    say "  (dry-run) $title($ev)을 걸지 물었을 것입니다"
+    say "  (dry-run) $HI_TITLE($HI_EV)을 걸지 물었을 것입니다"
   elif [ -z "$PY" ]; then
     say
-    say "  python 이 없어 $title($name)은 걸지 않습니다."
+    say "  python 이 없어 $HI_TITLE($name)은 걸지 않습니다."
   elif [[ "$HOOKS" == *" $name "* ]]; then
     say
-    if hook_edit "$SET" add "$ev" "$name.py" "$cmd" 5 "$match"; then
-      echo "hook=$key" >> "$MANIFEST"; say "  --hook $name: $title을 넣었습니다: $SET"
+    if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" 5 "$HI_MATCH"; then
+      echo "hook=$HI_KEY" >> "$MANIFEST"; say "  --hook $name: $HI_TITLE을 넣었습니다: $SET"
     else say "  --hook $name: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
+  elif hook_asked "$name"; then
+    say
+    say "  $HI_TITLE($name)은 전에 물어본 훅이라 다시 묻지 않습니다. 걸려면 --hook $name 를 주세요."
   else
     say
-    say "$intro"
-    say "  하는 일: $what"
-    say "  $note"
+    say "$HI_INTRO"
+    say "  하는 일: $HI_WHAT"
+    say "  $HI_NOTE"
     if ! ask; then
       say
-      if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다.$yeshint"
+      if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다. 걸려면 --hook $name 를 같이 주세요."
       else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
     else
       a=y
       printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
       case "${a:-y}" in
-        [Nn]*) say "  넣지 않았습니다." ;;
-        *)     if hook_edit "$SET" add "$ev" "$name.py" "$cmd" 5 "$match"; then
-                 echo "hook=$key" >> "$MANIFEST"
+        [Nn]*) echo "hook-asked=$name" >> "$MANIFEST"
+               say "  넣지 않았습니다. 다음 설치부터는 묻지 않습니다. 걸려면 --hook $name 를 주세요." ;;
+        *)     if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" 5 "$HI_MATCH"; then
+                 echo "hook=$HI_KEY" >> "$MANIFEST"
                  say "  넣었습니다: $SET"
                else
                  say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
@@ -1035,39 +1156,7 @@ opt_hook() { # <이름> <이벤트> <기록키> <명령> <matcher> <제목> <소
   fi
 }
 
-# 언어 훅. 규칙 문서만으로는 짧은 진행 줄이 영어로 샌다. 새는 순간 같은 턴 안에서 되돌려 준다.
-opt_hook lang-guard PostToolUse PostToolUse "$(lang_cmd "$DEST")" "" "언어 훅" \
-  "답하는 언어가 사용자 언어와 어긋나면 바로 알려주는 훅을 걸 수 있습니다." \
-  "도구를 부를 때마다 바로 앞 글을 보고, 한국어로 대화 중인데 영어 문장이면 모델에게 알린다" \
-  "읽기만 하고, 네트워크 없음. 어긋났을 때만 말합니다" ""
-
-# 대기 루프 훅. "until 폴링에는 횟수 상한" 은 규칙 문서에 있는데도 상한 없는 루프가 계속 나갔다. 실행 전에 막는다.
-# Bash 도구에만 건다(matcher). 다른 도구를 부를 때는 python 을 띄우지 않는다.
-opt_hook until-guard PreToolUse PreToolUse "$(guard_cmd "$DEST")" Bash "대기 루프 훅" \
-  "횟수 상한 없는 대기 루프를 실행 전에 막는 훅을 걸 수 있습니다." \
-  "Bash 명령에 상한 없는 until 루프나 sleep 이 든 while 루프가 있으면 실행하지 않고 상한 거는 법을 모델에게 돌려준다" \
-  "명령 글자만 보고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook until-guard 를 같이 주세요."
-
-# 프로세스 종료 확인 훅. "돌고 있는 작업의 프로세스는 죽이기 전에 묻는다" 는 문서로는 안 지켜졌다(eval E62, 문구 두 가지 모두 0/3).
-# kill 대상이 자식 프로세스를 거느리면 확인 창을 띄운다. /proc 를 보므로 리눅스에서만 동작하고 나머지는 그냥 통과한다.
-opt_hook kill-guard PreToolUse PreToolUse-kill "$(kill_cmd "$DEST")" Bash "프로세스 종료 확인 훅" \
-  "돌고 있는 작업을 거느린 프로세스를 끝내기 전에 확인받게 하는 훅을 걸 수 있습니다." \
-  "kill·pkill·killall 대상 아래에 돌고 있는 프로세스가 있으면 실행 전에 확인 창을 띄운다 (리눅스만)" \
-  "/proc 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook kill-guard 를 같이 주세요."
-
-# 대기 중 줄 훅. "기다리는 것이 있으면 응답 끝 줄에 `대기 중:` 을 둔다" 는 문서로는 안 지켜졌다
-# (세션 보고 384건 중 0건, eval D16 은 같은 규칙을 CLAUDE.md 표에 올려도 0/3).
-opt_hook report-guard Stop Stop-report "$(report_cmd "$DEST")" "" "대기 중 줄 훅" \
-  "응답이 무언가를 기다리며 끝날 때 끝 줄에 '대기 중:' 을 채우게 하는 훅을 걸 수 있습니다." \
-  "응답 끝에 결정을 묻는 말이 있거나 백그라운드 작업이 돌고 있는데 끝 줄이 '대기 중:' 이 아니면, 그 한 줄을 덧붙이게 한다" \
-  "응답 글만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook report-guard 를 같이 주세요."
-
-# 기본값 변경 확인 훅. "결함을 고치다 의도대로 도는 기능·기본값을 바꾸려면 먼저 묻는다" 는 문서로는 안 지켜졌다
-# (eval D21, 문구 없이 0/3, 문구를 넣어도 0/3).
-opt_hook default-guard PreToolUse PreToolUse-default "$(default_cmd "$DEST")" "Edit|Write|MultiEdit|Bash" "기본값 변경 확인 훅" \
-  "의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅을 걸 수 있습니다." \
-  "파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꾸면 실행 전에 확인 창을 띄운다" \
-  "고칠 내용과 git diff 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook default-guard 를 같이 주세요."
+for _h in $OPT_HOOKS; do opt_hook "$_h"; done
 
 # --- 문서 도구 (why-hwp) ---
 # doc-write 가 hwp/hwpx 를 읽고 그림을 PNG 로 만들 때 쓴다. 실행 파일은 repo 에 넣지 않고 여기서 받는다.

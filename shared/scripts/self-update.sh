@@ -24,6 +24,8 @@
 #      안 맞으면 이유를 한 줄 낸다. --quiet 에서는 같은 원격 커밋에 대해 한 번만 낸다
 #   4) 복사 설치면 repo 가 기록의 commit= 보다 앞서 있을 때 install.sh --copy 를 뒤에서 다시 돌린다
 #      링크 설치면 당긴 뒤 why-hwp 받기를 뒤에서 돌린다
+#      어느 쪽이든 당긴 뒤(복사 설치는 다시 깐 뒤) install.sh --refresh-hooks 로 훅을 맞춘다.
+#      걸린 훅은 지금 판의 명령으로 고쳐 쓰고, 새 훅은 "새 훅이 생겼습니다" 로 알리기만 한다. 거는 것은 사용자가 정한다
 #   5) 마지막 원격 확인이 주기보다 오래됐으면 git fetch 를 떼어서 띄운다. 기다리지 않는다
 #      받아 온 직후 그 프로세스가 3) 4) 를 똑같이 한다 (복사본 재설치는 그 자리에서 끝까지).
 #      화면에 쓸 수 없으므로 알림은 .jolla-skills.pending 에 덧붙이고, 다음 세션 시작 때 1) 이 낸다
@@ -200,6 +202,22 @@ reinstall_args() { # 기록과 같은 범위·방식
   else printf '%s\n' --copy --yes --global; fi
 }
 
+# 당긴 뒤 훅을 지금 판에 맞춘다 (install.sh --refresh-hooks). 화면에서 물을 수 없으니 새 훅은 알리기만 한다.
+# 알린 훅은 install.sh 가 설치 기록에 hook-asked= 로 남겨 다음부터는 알리지 않는다.
+refresh_hooks() {
+  local out line name title what where
+  if [ "$SCOPE" = project ]; then where="--project $(dirname "$CFG")"; else where="--global"; fi
+  # shellcheck disable=SC2086  # where 는 옵션 한두 개라 낱말로 나뉘어야 한다
+  out=$(run_to 60 env CLAUDE_CONFIG_DIR="$CFG" bash "$REPO/install.sh" $where --refresh-hooks 2>&1 </dev/null) || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "새 훅: "*)
+        IFS='|' read -r name title what <<<"${line#새 훅: }"
+        emit "새 훅이 생겼습니다: $title($name). 하는 일: $what. 걸지는 사용자가 정합니다. 걸려면: $REPO/install.sh $where --yes --hook $name" ;;
+    esac
+  done <<<"$out"
+}
+
 # 복사본을 기록과 같은 범위로 다시 깐다. 잠금을 쥔 채 부른다. 마지막 줄은 "완료" 나 "실패 rc=N"
 do_reinstall() {
   local args=() a rc
@@ -294,6 +312,7 @@ bg_main() {
         # 이미 뒤에서 돌고 있으므로 재설치도 여기서 끝까지 하고 결과를 알린다.
         if do_reinstall >"$INSTALL_LOG" 2>&1; then
           emit "$(updated_msg). 복사본도 다시 설치했습니다"
+          refresh_hooks
         else
           # 세션 시작이 다시 시도할 때 같은 실패를 또 알리지 않게 그쪽 열쇠를 남긴다.
           printf 'copy:%s\n' "$CUR" > "$NOTIFIED"
@@ -302,11 +321,12 @@ bg_main() {
       else
         detach "$INSTALL_LOG" bash "$BGS" --bg-hwp "$CFG"
         emit "$(updated_msg)"
+        refresh_hooks
       fi
       ;;
     reinstall)
       # 부른 쪽이 잡은 잠금을 넘겨받았다. 끝나면 푼다.
-      do_reinstall
+      do_reinstall && refresh_hooks
       rm -f "$LOCK"
       ;;
     hwp)
@@ -413,6 +433,7 @@ main() {
     HANDED=1
     detach "$INSTALL_LOG" bash "$BGS" --bg-reinstall "$CFG"
   elif [ "$UPDATED" -eq 1 ] && [ "$MODE" != copy ]; then
+    refresh_hooks
     # 새 커밋이 why-hwp 최소 버전을 올렸을 수 있다. 받을 필요가 없으면 받지 않고 끝난다.
     detach "$INSTALL_LOG" bash "$BGS" --bg-hwp "$CFG"
   fi

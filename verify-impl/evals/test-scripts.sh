@@ -210,6 +210,33 @@ else
   skip "python3 가 없어 self-update 훅 JSON 14건"
 fi
 
+echo "== install.sh 훅 맞추기 (--refresh-hooks)"
+# 자동 업데이트가 당긴 뒤 부른다. 걸린 훅은 지금 판으로 고쳐 쓰고, 새 훅은 한 번만 "새 훅:" 으로 알린다.
+if command -v python3 >/dev/null 2>&1; then
+  T=$(mktemp -d)
+  CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --yes --hook report-guard >/dev/null 2>&1
+  python3 - "$T/cfg/settings.json" <<'PYT'
+import json, sys
+p = sys.argv[1]; c = json.load(open(p))
+for e in c["hooks"]["Stop"]:
+    for h in e["hooks"]:
+        if "report-guard.py" in h["command"]:
+            h["timeout"] = 99
+json.dump(c, open(p, "w"))
+PYT
+  out=$(CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --refresh-hooks 2>&1)
+  printf '%s\n' "$out" | grep -qx '고쳐 씀: 대기 중 줄 훅(report-guard)' && ok || bad "걸린 훅을 고쳐 쓰지 않음: $out"
+  [ "$(printf '%s\n' "$out" | grep -c '^새 훅: ')" -ge 1 ] && ok || bad "안 걸린 훅을 새 훅으로 안 알림: $out"
+  printf '%s\n' "$out" | grep -q '^새 훅: report-guard' && bad "걸린 훅을 새 훅으로 알림: $out" || ok
+  out=$(CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --refresh-hooks 2>&1)
+  [ -z "$out" ] && ok || bad "두 번째에도 알림이 나옴: $out"
+  CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --yes >/dev/null 2>&1
+  grep -q '^hook-asked=' "$T/cfg/.jolla-skills.manifest" && ok || bad "다시 설치하니 hook-asked 기록이 사라짐"
+  rm -r "$T"
+else
+  skip "python3 가 없어 훅 맞추기 5건"
+fi
+
 echo "== 나머지 스크립트"
 rc_is 1 "health-wait 타임아웃은 1" "$S/health-wait.sh" http://127.0.0.1:59999/ 6 2
 rc_is 0 "scan-targets 는 항상 0"   "$S/scan-targets.sh" "$REPO"
