@@ -1,0 +1,3 @@
+# 코드가 없는 저장소. 처음 보는 개념을 설명하는 질문이다.
+. "$(dirname "$0")/_fixtures.sh"
+fx_empty; fx_commit
