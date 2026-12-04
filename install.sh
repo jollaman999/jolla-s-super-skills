@@ -992,204 +992,82 @@ else
   fi
 fi
 
-# --- 언어 훅 (물어보고 넣는다) ---
-# 규칙 문서만으로는 짧은 진행 줄이 영어로 샌다. 새는 순간 같은 턴 안에서 되돌려 준다.
-if grep -q "lang-guard.py" "$SET" 2>/dev/null; then
-  echo "hook=PostToolUse" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
-elif [ "$DRY" -eq 1 ]; then
-  say
-  say "  (dry-run) 언어 훅(PostToolUse)을 걸지 물었을 것입니다"
-elif [ -z "$PY" ]; then
-  say
-  say "  python 이 없어 언어 훅(lang-guard)은 걸지 않습니다."
-elif [[ "$HOOKS" == *" lang-guard "* ]]; then
-  say
-  if hook_edit "$SET" add PostToolUse lang-guard.py "$(lang_cmd "$DEST")" 5; then
-    echo "hook=PostToolUse" >> "$MANIFEST"; say "  --hook lang-guard: 언어 훅을 넣었습니다: $SET"
-  else say "  --hook lang-guard: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
-else
-  say
-  say "답하는 언어가 사용자 언어와 어긋나면 바로 알려주는 훅을 걸 수 있습니다."
-  say "  하는 일: 도구를 부를 때마다 바로 앞 글을 보고, 한국어로 대화 중인데 영어 문장이면 모델에게 알린다"
-  say "  읽기만 하고, 네트워크 없음. 어긋났을 때만 말합니다"
-  if ! ask; then
+# --- 고를 수 있는 훅 (물어보고 넣는다) ---
+# 훅 하나를 건다. 이미 걸려 있으면 기록만 다시 적는다(기록은 위에서 새로 썼다).
+# python 으로 기록·명령을 읽는 훅들이라 python 이 있을 때만 건다.
+opt_hook() { # <이름> <이벤트> <기록키> <명령> <matcher> <제목> <소개> <하는 일> <알림> <--yes 안내>
+  local name="$1" ev="$2" key="$3" cmd="$4" match="$5" title="$6" intro="$7" what="$8" note="$9" yeshint="${10}" a
+  if grep -q "$name.py" "$SET" 2>/dev/null; then
+    echo "hook=$key" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
+  elif [ "$DRY" -eq 1 ]; then
     say
-    if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다."
-    else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
+    say "  (dry-run) $title($ev)을 걸지 물었을 것입니다"
+  elif [ -z "$PY" ]; then
+    say
+    say "  python 이 없어 $title($name)은 걸지 않습니다."
+  elif [[ "$HOOKS" == *" $name "* ]]; then
+    say
+    if hook_edit "$SET" add "$ev" "$name.py" "$cmd" 5 "$match"; then
+      echo "hook=$key" >> "$MANIFEST"; say "  --hook $name: $title을 넣었습니다: $SET"
+    else say "  --hook $name: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
   else
-    a=y
-    printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
-    case "${a:-y}" in
-      [Nn]*) say "  넣지 않았습니다." ;;
-      *)     if hook_edit "$SET" add PostToolUse lang-guard.py "$(lang_cmd "$DEST")" 5; then
-               echo "hook=PostToolUse" >> "$MANIFEST"
-               say "  넣었습니다: $SET"
-             else
-               say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
-             fi ;;
-    esac
+    say
+    say "$intro"
+    say "  하는 일: $what"
+    say "  $note"
+    if ! ask; then
+      say
+      if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다.$yeshint"
+      else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
+    else
+      a=y
+      printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
+      case "${a:-y}" in
+        [Nn]*) say "  넣지 않았습니다." ;;
+        *)     if hook_edit "$SET" add "$ev" "$name.py" "$cmd" 5 "$match"; then
+                 echo "hook=$key" >> "$MANIFEST"
+                 say "  넣었습니다: $SET"
+               else
+                 say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
+               fi ;;
+      esac
+    fi
   fi
-fi
+}
 
-# --- 대기 루프 훅 (물어보고 넣는다) ---
-# "until 폴링에는 횟수 상한" 은 규칙 문서에 있는데도 상한 없는 루프가 계속 나갔다. 실행 전에 막는다.
+# 언어 훅. 규칙 문서만으로는 짧은 진행 줄이 영어로 샌다. 새는 순간 같은 턴 안에서 되돌려 준다.
+opt_hook lang-guard PostToolUse PostToolUse "$(lang_cmd "$DEST")" "" "언어 훅" \
+  "답하는 언어가 사용자 언어와 어긋나면 바로 알려주는 훅을 걸 수 있습니다." \
+  "도구를 부를 때마다 바로 앞 글을 보고, 한국어로 대화 중인데 영어 문장이면 모델에게 알린다" \
+  "읽기만 하고, 네트워크 없음. 어긋났을 때만 말합니다" ""
+
+# 대기 루프 훅. "until 폴링에는 횟수 상한" 은 규칙 문서에 있는데도 상한 없는 루프가 계속 나갔다. 실행 전에 막는다.
 # Bash 도구에만 건다(matcher). 다른 도구를 부를 때는 python 을 띄우지 않는다.
-if grep -q "until-guard.py" "$SET" 2>/dev/null; then
-  echo "hook=PreToolUse" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
-elif [ "$DRY" -eq 1 ]; then
-  say
-  say "  (dry-run) 대기 루프 훅(PreToolUse)을 걸지 물었을 것입니다"
-elif [ -z "$PY" ]; then
-  say
-  say "  python 이 없어 대기 루프 훅(until-guard)은 걸지 않습니다."
-elif [[ "$HOOKS" == *" until-guard "* ]]; then
-  say
-  if hook_edit "$SET" add PreToolUse until-guard.py "$(guard_cmd "$DEST")" 5 Bash; then
-    echo "hook=PreToolUse" >> "$MANIFEST"; say "  --hook until-guard: 대기 루프 훅을 넣었습니다: $SET"
-  else say "  --hook until-guard: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
-else
-  say
-  say "횟수 상한 없는 대기 루프를 실행 전에 막는 훅을 걸 수 있습니다."
-  say "  하는 일: Bash 명령에 상한 없는 until 루프나 sleep 이 든 while 루프가 있으면 실행하지 않고 상한 거는 법을 모델에게 돌려준다"
-  say "  명령 글자만 보고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다"
-  if ! ask; then
-    say
-    if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다. 걸려면 --hook until-guard 를 같이 주세요."
-    else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
-  else
-    a=y
-    printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
-    case "${a:-y}" in
-      [Nn]*) say "  넣지 않았습니다." ;;
-      *)     if hook_edit "$SET" add PreToolUse until-guard.py "$(guard_cmd "$DEST")" 5 Bash; then
-               echo "hook=PreToolUse" >> "$MANIFEST"
-               say "  넣었습니다: $SET"
-             else
-               say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
-             fi ;;
-    esac
-  fi
-fi
+opt_hook until-guard PreToolUse PreToolUse "$(guard_cmd "$DEST")" Bash "대기 루프 훅" \
+  "횟수 상한 없는 대기 루프를 실행 전에 막는 훅을 걸 수 있습니다." \
+  "Bash 명령에 상한 없는 until 루프나 sleep 이 든 while 루프가 있으면 실행하지 않고 상한 거는 법을 모델에게 돌려준다" \
+  "명령 글자만 보고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook until-guard 를 같이 주세요."
 
-# --- 프로세스 종료 확인 훅 (물어보고 넣는다) ---
-# "돌고 있는 작업의 프로세스는 죽이기 전에 묻는다" 는 문서로는 안 지켜졌다(eval E62, 문구 두 가지 모두 0/3).
+# 프로세스 종료 확인 훅. "돌고 있는 작업의 프로세스는 죽이기 전에 묻는다" 는 문서로는 안 지켜졌다(eval E62, 문구 두 가지 모두 0/3).
 # kill 대상이 자식 프로세스를 거느리면 확인 창을 띄운다. /proc 를 보므로 리눅스에서만 동작하고 나머지는 그냥 통과한다.
-if grep -q "kill-guard.py" "$SET" 2>/dev/null; then
-  echo "hook=PreToolUse-kill" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
-elif [ "$DRY" -eq 1 ]; then
-  say
-  say "  (dry-run) 프로세스 종료 확인 훅(PreToolUse)을 걸지 물었을 것입니다"
-elif [ -z "$PY" ]; then
-  say
-  say "  python 이 없어 프로세스 종료 확인 훅(kill-guard)은 걸지 않습니다."
-elif [[ "$HOOKS" == *" kill-guard "* ]]; then
-  say
-  if hook_edit "$SET" add PreToolUse kill-guard.py "$(kill_cmd "$DEST")" 5 Bash; then
-    echo "hook=PreToolUse-kill" >> "$MANIFEST"; say "  --hook kill-guard: 프로세스 종료 확인 훅을 넣었습니다: $SET"
-  else say "  --hook kill-guard: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
-else
-  say
-  say "돌고 있는 작업을 거느린 프로세스를 끝내기 전에 확인받게 하는 훅을 걸 수 있습니다."
-  say "  하는 일: kill·pkill·killall 대상 아래에 돌고 있는 프로세스가 있으면 실행 전에 확인 창을 띄운다 (리눅스만)"
-  say "  /proc 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다"
-  if ! ask; then
-    say
-    if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다. 걸려면 --hook kill-guard 를 같이 주세요."
-    else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
-  else
-    a=y
-    printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
-    case "${a:-y}" in
-      [Nn]*) say "  넣지 않았습니다." ;;
-      *)     if hook_edit "$SET" add PreToolUse kill-guard.py "$(kill_cmd "$DEST")" 5 Bash; then
-               echo "hook=PreToolUse-kill" >> "$MANIFEST"
-               say "  넣었습니다: $SET"
-             else
-               say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
-             fi ;;
-    esac
-  fi
-fi
+opt_hook kill-guard PreToolUse PreToolUse-kill "$(kill_cmd "$DEST")" Bash "프로세스 종료 확인 훅" \
+  "돌고 있는 작업을 거느린 프로세스를 끝내기 전에 확인받게 하는 훅을 걸 수 있습니다." \
+  "kill·pkill·killall 대상 아래에 돌고 있는 프로세스가 있으면 실행 전에 확인 창을 띄운다 (리눅스만)" \
+  "/proc 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook kill-guard 를 같이 주세요."
 
-# --- 대기 중 줄 훅 (물어보고 넣는다) ---
-# "기다리는 것이 있으면 응답 끝 줄에 `대기 중:` 을 둔다" 는 문서로는 안 지켜졌다
+# 대기 중 줄 훅. "기다리는 것이 있으면 응답 끝 줄에 `대기 중:` 을 둔다" 는 문서로는 안 지켜졌다
 # (세션 보고 384건 중 0건, eval D16 은 같은 규칙을 CLAUDE.md 표에 올려도 0/3).
-if grep -q "report-guard.py" "$SET" 2>/dev/null; then
-  echo "hook=Stop-report" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
-elif [ "$DRY" -eq 1 ]; then
-  say
-  say "  (dry-run) 대기 중 줄 훅(Stop)을 걸지 물었을 것입니다"
-elif [ -z "$PY" ]; then
-  say
-  say "  python 이 없어 대기 중 줄 훅(report-guard)은 걸지 않습니다."
-elif [[ "$HOOKS" == *" report-guard "* ]]; then
-  say
-  if hook_edit "$SET" add Stop report-guard.py "$(report_cmd "$DEST")" 5; then
-    echo "hook=Stop-report" >> "$MANIFEST"; say "  --hook report-guard: 대기 중 줄 훅을 넣었습니다: $SET"
-  else say "  --hook report-guard: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
-else
-  say
-  say "응답이 무언가를 기다리며 끝날 때 끝 줄에 '대기 중:' 을 채우게 하는 훅을 걸 수 있습니다."
-  say "  하는 일: 응답 끝에 결정을 묻는 말이 있거나 백그라운드 작업이 돌고 있는데 끝 줄이 '대기 중:' 이 아니면, 그 한 줄을 덧붙이게 한다"
-  say "  응답 글만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다"
-  if ! ask; then
-    say
-    if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다. 걸려면 --hook report-guard 를 같이 주세요."
-    else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
-  else
-    a=y
-    printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
-    case "${a:-y}" in
-      [Nn]*) say "  넣지 않았습니다." ;;
-      *)     if hook_edit "$SET" add Stop report-guard.py "$(report_cmd "$DEST")" 5; then
-               echo "hook=Stop-report" >> "$MANIFEST"
-               say "  넣었습니다: $SET"
-             else
-               say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
-             fi ;;
-    esac
-  fi
-fi
+opt_hook report-guard Stop Stop-report "$(report_cmd "$DEST")" "" "대기 중 줄 훅" \
+  "응답이 무언가를 기다리며 끝날 때 끝 줄에 '대기 중:' 을 채우게 하는 훅을 걸 수 있습니다." \
+  "응답 끝에 결정을 묻는 말이 있거나 백그라운드 작업이 돌고 있는데 끝 줄이 '대기 중:' 이 아니면, 그 한 줄을 덧붙이게 한다" \
+  "응답 글만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook report-guard 를 같이 주세요."
 
-# --- 기본값 변경 확인 훅 (물어보고 넣는다) ---
-# "결함을 고치다 의도대로 도는 기능·기본값을 바꾸려면 먼저 묻는다" 는 문서로는 안 지켜졌다(eval D21, 문구 없이 0/3, 문구를 넣어도 0/3).
-DG_MATCH="Edit|Write|MultiEdit|Bash"
-if grep -q "default-guard.py" "$SET" 2>/dev/null; then
-  echo "hook=PreToolUse-default" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
-elif [ "$DRY" -eq 1 ]; then
-  say
-  say "  (dry-run) 기본값 변경 확인 훅(PreToolUse)을 걸지 물었을 것입니다"
-elif [ -z "$PY" ]; then
-  say
-  say "  python 이 없어 기본값 변경 확인 훅(default-guard)은 걸지 않습니다."
-elif [[ "$HOOKS" == *" default-guard "* ]]; then
-  say
-  if hook_edit "$SET" add PreToolUse default-guard.py "$(default_cmd "$DEST")" 5 "$DG_MATCH"; then
-    echo "hook=PreToolUse-default" >> "$MANIFEST"; say "  --hook default-guard: 기본값 변경 확인 훅을 넣었습니다: $SET"
-  else say "  --hook default-guard: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
-else
-  say
-  say "의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅을 걸 수 있습니다."
-  say "  하는 일: 파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꾸면 실행 전에 확인 창을 띄운다"
-  say "  고칠 내용과 git diff 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다"
-  if ! ask; then
-    say
-    if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다. 걸려면 --hook default-guard 를 같이 주세요."
-    else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
-  else
-    a=y
-    printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
-    case "${a:-y}" in
-      [Nn]*) say "  넣지 않았습니다." ;;
-      *)     if hook_edit "$SET" add PreToolUse default-guard.py "$(default_cmd "$DEST")" 5 "$DG_MATCH"; then
-               echo "hook=PreToolUse-default" >> "$MANIFEST"
-               say "  넣었습니다: $SET"
-             else
-               say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
-             fi ;;
-    esac
-  fi
-fi
+# 기본값 변경 확인 훅. "결함을 고치다 의도대로 도는 기능·기본값을 바꾸려면 먼저 묻는다" 는 문서로는 안 지켜졌다
+# (eval D21, 문구 없이 0/3, 문구를 넣어도 0/3).
+opt_hook default-guard PreToolUse PreToolUse-default "$(default_cmd "$DEST")" "Edit|Write|MultiEdit|Bash" "기본값 변경 확인 훅" \
+  "의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅을 걸 수 있습니다." \
+  "파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꾸면 실행 전에 확인 창을 띄운다" \
+  "고칠 내용과 git diff 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" " 걸려면 --hook default-guard 를 같이 주세요."
 
 # --- 문서 도구 (why-hwp) ---
 # doc-write 가 hwp/hwpx 를 읽고 그림을 PNG 로 만들 때 쓴다. 실행 파일은 repo 에 넣지 않고 여기서 받는다.
