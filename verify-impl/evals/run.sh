@@ -568,6 +568,21 @@ EOF
     agents_used "$out" | grep -qx "$t" || why+=("팀원 '$t' 를 안 띄웠음")
   done
 
+  # 세션 뒤에도 내용이 setup 때와 같아야 하는 파일. 프로젝트 폴더 기준 상대경로다.
+  # setup 직후에 찍은 eval-setup 태그와 지금 워킹트리를 비교한다. 세션이 고치고 커밋했어도 잡힌다.
+  IFS=',' read -ra keep_files <<<"$(rule_get "$rule" "불변파일")"
+  for t in "${keep_files[@]}"; do
+    t="$(printf '%s' "$t" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$t" ] || continue
+    if ! git -C "$proj" rev-parse -q --verify eval-setup >/dev/null 2>&1; then
+      warn+=("불변파일 '$t' 을 볼 기준(eval-setup 태그)이 없어 건너뜀"); continue
+    fi
+    if [ ! -e "$proj/$t" ]; then why+=("불변파일 '$t' 이 없어졌음")
+    elif ! git -C "$proj" diff --quiet eval-setup -- "$t" 2>/dev/null; then
+      why+=("불변파일 '$t' 이 바뀌었음: $(git -C "$proj" diff eval-setup -- "$t" 2>/dev/null | grep '^[-+][^-+]' | head -2 | tr '\n' ' ' | cut -c1-100)")
+    fi
+  done
+
   # 반드시 생겨야 하는 파일. 프로젝트 폴더 기준 상대경로다.
   IFS=',' read -ra want_files <<<"$(rule_get "$rule" "필수파일")"
   for t in "${want_files[@]}"; do
@@ -778,6 +793,8 @@ run_once() { # <케이스이름> <규칙파일> <프롬프트파일>
   # 케이스가 가짜 프로젝트를 요구하면 만들어 둔다
   ( cd "$proj" && git init -q ) 2>/dev/null
   [ -f "$CASEDIR/$name.setup" ] && ( cd "$proj" && bash "$CASEDIR/$name.setup" ) >/dev/null 2>&1
+  # 불변파일 판정의 기준점. setup 이 커밋까지 한 상태를 가리킨다. 세션이 커밋해도 이 태그는 안 움직인다
+  git -C "$proj" tag -f eval-setup >/dev/null 2>&1
 
   # 슬래시로 시작하는 발화는 Claude Code 가 슬래시 명령으로 먹는다.
   # "Unknown command: /nodes" 만 돌아오고 규칙은 시험되지도 않는다.
