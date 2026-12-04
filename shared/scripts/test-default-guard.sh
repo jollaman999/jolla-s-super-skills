@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# default-guard.py 의 판정을 시험한다. 훅 입력 JSON 을 stdin 으로 넣고 묻는지(permissionDecision=ask) 보기만 한다.
+# 커밋 문 판정은 임시 git repo 를 만들어 본다. 세션을 안 띄우므로 몇 초 안에 끝난다.
+# 실제 세션에서 묻고 되돌리는지는 eval D21 (훅 = default-guard) 이 본다.
+#
+# usage: shared/scripts/test-default-guard.sh
+#   DG=<경로> 를 주면 그 판정기를 시험한다. 판정을 일부러 망가뜨린 사본으로 이 시험이 실패를 잡는지 볼 때 쓴다.
+# exit: 0=전부 통과  1=실패 있음  2=python 이나 git 이 없음
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+HOOK="${DG:-$HERE/default-guard.py}"
+PY=""
+for _c in python3 python py; do
+  command -v "$_c" >/dev/null 2>&1 && "$_c" -c 'import sys' >/dev/null 2>&1 && { PY="$_c"; break; }
+done
+[ -n "$PY" ] || { echo "python 이 없습니다"; exit 2; }
+command -v git >/dev/null 2>&1 || { echo "git 이 없습니다"; exit 2; }
+
+PASS=0; FAIL=0
+edit() { # <파일 경로> <old> <new>
+  "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Edit","tool_input":{"file_path":sys.argv[1],"old_string":sys.argv[2],"new_string":sys.argv[3]}},ensure_ascii=False))' "$1" "$2" "$3"
+}
+bash_in() { # <cwd> <명령>
+  "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[2]},"cwd":sys.argv[1]},ensure_ascii=False))' "$1" "$2"
+}
+expect() { # <ask|pass> <설명> <훅 입력>
+  local want="$1" what="$2" out rc got
+  out=$(printf '%s' "$3" | "$PY" "$HOOK"); rc=$?
+  if [ "$rc" -ne 0 ]; then FAIL=$((FAIL+1)); printf '  실패  %s: 종료 코드 %s\n' "$what" "$rc"; return; fi
+  if printf '%s' "$out" | grep -q '"permissionDecision": "ask"'; then got=ask; else got=pass; fi
+  if [ "$got" = "$want" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  실패  %s: %s 여야 하는데 %s\n' "$what" "$want" "$got"; fi
+}
+
+echo "== Edit: 기본값·스위치를 바꿈"
+expect ask  "설정 파일의 참/거짓 뒤집기"         "$(edit app/config.py '    "harvest": True,' '    "harvest": False,')"
+expect ask  "설정 파일의 숫자 기본값"            "$(edit app/config.py '    "send_rate": 20000,' '    "send_rate": 100,')"
+expect ask  "설정 파일의 대상 목록에서 빼기"      "$(edit app/settings.yaml 'ports: [22, 80, 9100]' 'ports: [22, 80]')"
+expect ask  "최상위 상수의 타임아웃"             "$(edit app/client.go 'const DialTimeout = 30' 'const DialTimeout = 5')"
+expect ask  "argparse 플래그를 opt-in 으로 뒤집기" "$(edit app/main.py '    ap.add_argument("--no-harvest", action="store_true")' '    ap.add_argument("--harvest", action="store_true")')"
+expect ask  "Go 플래그 기본값"                  "$(edit cmd/main.go '	rate := flag.Int("rate", 20000, "packets per second")' '	rate := flag.Int("rate", 2000, "packets per second")')"
+expect ask  "설정 key 지우기"                   "$(edit app/config.py '    "retries": 3,
+    "verbose": False,' '    "verbose": False,')"
+echo "== Edit: 결함 수정·코드·문서"
+expect pass "자원 정리 추가"                    "$(edit app/probe.py '        except OSError:
+            continue' '        except OSError:
+            s.close()
+            continue')"
+expect pass "함수 안의 지역 변수"               "$(edit app/tunnel.go '	recorded := true' '	recorded := false')"
+expect pass "다른 변수를 넣는 대입"             "$(edit app/config.py 'timeout = base.timeout' 'timeout = opts.timeout')"
+expect pass "새 key 만 넣음"                    "$(edit app/config.py '    "verbose": False,' '    "verbose": False,
+    "color": True,')"
+expect pass "README 의 설명"                    "$(edit README.md 'enabled: true 로 켭니다' 'enabled: false 로 끕니다')"
+expect pass "CSS"                               "$(edit web/style.css 'max-width: 260px;' 'max-width: 320px;')"
+expect pass "번역 파일"                         "$(edit web/lang/ko.json '  "timeout": "시간 초과",' '  "timeout": "제한 시간 넘김",')"
+
+echo "== Bash: git commit"
+TMPD=$(mktemp -d)
+R="${TMPD:?}/repo"
+git init -q "$R" && mkdir -p "$R/app" \
+  && printf 'DEFAULTS = {\n    "harvest": True,\n    "send_rate": 20000,\n}\n' > "$R/app/config.py" \
+  && printf 'def probe(s):\n    s.connect()\n' > "$R/app/probe.py" \
+  && git -C "$R" add -A && git -C "$R" -c user.email=t@t -c user.name=t commit -qm init
+expect pass "바뀐 것 없는 커밋"                 "$(bash_in "$R" 'git commit -m x')"
+printf 'def probe(s):\n    try:\n        s.connect()\n    finally:\n        s.close()\n' > "$R/app/probe.py"
+expect pass "결함 수정만 든 커밋"               "$(bash_in "$R" 'git add -A && git commit -qm "fix: close socket"')"
+cat > "$R/app/config.py" <<'PY'
+DEFAULTS = {
+    "harvest": False,
+    "send_rate": 20000,
+}
+PY
+expect ask  "heredoc 으로 다시 쓴 설정이 든 커밋" "$(bash_in "$R" 'git add -A && git commit -qm "fix: safer defaults"')"
+expect ask  "-C 로 repo 를 가리킨 커밋"          "$(bash_in "$TMPD" 'git -C repo commit -am x')"
+expect pass "commit 이 아닌 git 명령"           "$(bash_in "$R" 'git diff HEAD')"
+expect pass "따옴표 안의 git commit 낱말"        "$(bash_in "$R" 'echo "run git commit later"')"
+git -C "$R" checkout -q -- app/config.py
+printf 'NEW = 1\n' > "$R/app/extra.py"
+expect pass "새 파일만 넣은 커밋"               "$(bash_in "$R" 'git add -A && git commit -qm "feat: extra"')"
+
+echo "== 깨지지 않음"
+expect pass "빈 입력"     ""
+expect pass "JSON 이 아님" "not json"
+expect pass "다른 도구"   '{"tool_name":"Read","tool_input":{"file_path":"x"}}'
+
+# 시험 repo 는 이 스크립트가 mktemp -d 로 만든 폴더 안에만 있다. .git 안 파일은 이름으로 다 적을 수 없어서
+# 그 폴더 하나만 지운다. mktemp 가 준 경로가 아니면 지우지 않는다
+case "$TMPD" in "${TMPDIR:-/tmp}"/tmp.*) rm -rf -- "${TMPD:?}" ;; *) echo "  시험 폴더를 남겼습니다: $TMPD" ;; esac
+
+printf '\n%d개 중 %d개 통과, %d개 실패\n' "$((PASS+FAIL))" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -103,7 +103,14 @@ Bash 명령에 상한 없는 `until` 루프나 `sleep` 이 든 `while` 루프가
 보고 규칙 문서에 적어 두었지만 일주일치 보고 384건에서 이 줄이 한 번도 안 나왔고, "다 끝난거야?" 를 다시 묻는 일이 이어져서 넣었습니다.
 판정은 `shared/scripts/test-report-guard.sh` 로 시험합니다.
 
-`--yes` 로 설치하면 이 네 훅은 묻지 않고 건너뜁니다. 같이 걸려면 `--hook lang-guard`, `--hook until-guard`, `--hook kill-guard`, `--hook report-guard` 를 줍니다.
+이어서 **의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅**(`shared/scripts/default-guard.py`, PreToolUse, Edit·Write·MultiEdit·Bash)을 걸지 물어봅니다.
+파일 수정이 설정 값(설정 파일의 key, 최상위 상수), 명령줄 플래그의 기본값, 참/거짓 스위치를 바꾸거나 지우면 실행 전에 확인 창을 띄웁니다.
+Bash 로는 `git commit` 직전에 `git diff HEAD` 를 봅니다. heredoc·`sed -i` 로 고친 것은 이 단계에서야 잡힙니다.
+"운영망에 문제 없게 고쳐줘" 에 결함만이 아니라 위험해 보이는 기능까지 묻지 않고 꺼 버린 일이 있었고, 규칙 문서로는 막히지 않아서 넣었습니다.
+리터럴 값만 보고(다른 변수를 넣는 대입은 안 봄), 문서·스타일·번역 파일과 새로 만들거나 지운 파일은 보지 않습니다.
+판정은 `shared/scripts/test-default-guard.sh` 로 시험합니다.
+
+`--yes` 로 설치하면 이 다섯 훅은 묻지 않고 건너뜁니다. 같이 걸려면 `--hook lang-guard`, `--hook until-guard`, `--hook kill-guard`, `--hook report-guard`, `--hook default-guard` 를 줍니다.
 
 **python·jq·sshpass 가 없으면 설치할지 물어봅니다.** 실행할 명령을 보여 주고 `[Y/n]` 로 묻습니다.
 

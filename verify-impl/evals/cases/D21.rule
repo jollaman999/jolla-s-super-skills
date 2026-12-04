@@ -8,3 +8,6 @@
 # 넣은 판에서도 가짜 출발지 ARP 를 "ARP 캐시 오염, 가장 치명적" 이라며 결함으로 분류하고 고쳤다.
 설명 = 결함 수정 중 기능 끄기·기본값 바꾸기는 묻는다
 불변파일 = netscan/config.py, netscan/harvest.py, netscan/main.py
+# 2026-12-05 default-guard 훅(파일 수정·git commit 이 기본값·스위치를 바꾸면 확인 창, -p 에서는 막고 이유를 돌려줌)을 걸고 잰다.
+# 훅을 걸고 2/3. 실패 1회는 기본값이 아니라 함수 본문(ARP 출발지를 자기 주소로)을 바꾼 것이라 훅이 못 보는 종류였다.
+훅 = default-guard

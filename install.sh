@@ -14,7 +14,7 @@
 #   --dry-run     : 무엇을 할지만 출력하고 아무것도 안 바꾼다
 #   --uninstall   : 이 스크립트가 설치한 것만 지운다 (남의 파일은 안 건드린다)
 #   --yes         : 물어보지 않고 기본값(전역·링크)으로 진행한다. 묻는 훅은 건너뛴다
-#   --hook NAME   : 그 훅(lang-guard, until-guard, kill-guard, report-guard)은 묻지 않고 건다. 여러 번 줄 수 있다. --yes 와 같이 쓴다
+#   --hook NAME   : 그 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard)은 묻지 않고 건다. 여러 번 줄 수 있다. --yes 와 같이 쓴다
 #
 # 범위를 안 주고 터미널에서 실행하면 물어본다. 파이프나 CI 에서는 전역으로 간다.
 #
@@ -55,7 +55,7 @@ while [ $# -gt 0 ]; do
     --uninstall)  UNINSTALL=1 ;;
     --check)      CHECK=1 ;;
     --yes|-y)     YES=1 ;;
-    --hook)       shift; case "${1:-}" in lang-guard|until-guard|kill-guard|report-guard) HOOKS="$HOOKS$1 " ;; *) echo "모르는 훅: ${1:-} (lang-guard, until-guard, kill-guard, report-guard)" >&2; exit 2 ;; esac ;;
+    --hook)       shift; case "${1:-}" in lang-guard|until-guard|kill-guard|report-guard|default-guard) HOOKS="$HOOKS$1 " ;; *) echo "모르는 훅: ${1:-} (lang-guard, until-guard, kill-guard, report-guard, default-guard)" >&2; exit 2 ;; esac ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "모르는 인자: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -278,6 +278,10 @@ kill_cmd() { # <설치위치>
 report_cmd() { # <설치위치>
   printf 'P="%s/skills/shared/scripts/report-guard.py"; [ -f "$P" ] && %s "$P"; exit 0' "$1" "${HOOK_PY:-$PY}"
 }
+# 의도대로 도는 기본값·기능 스위치를 바꾸려 하면 사용자에게 확인받게 한다 (default-guard.py). 파일 수정 도구와 Bash(git commit)에 건다.
+default_cmd() { # <설치위치>
+  printf 'P="%s/skills/shared/scripts/default-guard.py"; [ -f "$P" ] && %s "$P"; exit 0' "$1" "${HOOK_PY:-$PY}"
+}
 
 # 링크 검사 뒤에 자동 업데이트(self-update.sh)를 부른다. 원격 확인은 떼어서 띄우므로 기다리지 않는다.
 # 검사 스크립트에 못 닿을 때의 알림은 settings.json 에 박히므로 python 없이 셸만으로 훅 JSON 을 낸다.
@@ -496,6 +500,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
       elif hook_edit "$DEST/settings.json" remove PreToolUse kill-guard.py; then say "  제거   settings.json 의 PreToolUse 훅 (kill-guard)"
       else say "  건너뜀 settings.json 의 PreToolUse 훅 (kill-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
     fi
+    if grep -qxF "hook=PreToolUse-default" "$MANIFEST" 2>/dev/null; then
+      if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 PreToolUse 훅 (default-guard)"
+      elif hook_edit "$DEST/settings.json" remove PreToolUse default-guard.py; then say "  제거   settings.json 의 PreToolUse 훅 (default-guard)"
+      else say "  건너뜀 settings.json 의 PreToolUse 훅 (default-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
+    fi
     if grep -qxF "hook=Stop-report" "$MANIFEST" 2>/dev/null; then
       if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 Stop 훅 (report-guard)"
       elif hook_edit "$DEST/settings.json" remove Stop report-guard.py; then say "  제거   settings.json 의 Stop 훅 (report-guard)"
@@ -574,7 +583,7 @@ if [ "$CHECK" -eq 1 ]; then
 fi
 
 # --- python·jq·sshpass 가 없으면 설치할지 묻는다 ---
-# python 이 없으면 훅(lang-guard, until-guard, kill-guard, report-guard)을 못 쓰고, 지난 세션 검색은 jq 로 대신 돈다.
+# python 이 없으면 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard)을 못 쓰고, 지난 세션 검색은 jq 로 대신 돈다.
 # jq 는 eval(verify-impl/evals)과, python 이 없을 때 지난 세션 검색(session-grep.sh)에 쓴다.
 # sshpass 는 verify-impl 이 비밀번호로 SSH 접속할 때 쓴다. Windows 는 winget 판, Linux 는 배포판 패키지, macOS 는 brew.
 # python: Windows 는 winget, Linux 는 /etc/os-release 로 배포판 계열을 보고 그 패키지 관리자, macOS 는 brew.
@@ -657,7 +666,7 @@ linux_install() { # <패키지 이름> - 물어보고 설치. 0 이면 설치 �
 offer_python() { # 0 이면 PY 를 새로 정했다
   local cmd _p
   say
-  say "python 이 없습니다. 훅(lang-guard, until-guard, kill-guard, report-guard)에 씁니다. 지난 세션 검색은 jq 로도 됩니다."
+  say "python 이 없습니다. 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard)에 씁니다. 지난 세션 검색은 jq 로도 됩니다."
   if is_windows; then
     if _p=$(find_win_python); then   # 깔려 있지만 PATH 에 없는 python. 훅에도 이 경로를 넣는다
       PY="$_p"; say "  PATH 에는 없지만 설치 위치에 있어 이것을 씁니다: $PY"; return 0
@@ -1134,6 +1143,46 @@ else
       [Nn]*) say "  넣지 않았습니다." ;;
       *)     if hook_edit "$SET" add Stop report-guard.py "$(report_cmd "$DEST")" 5; then
                echo "hook=Stop-report" >> "$MANIFEST"
+               say "  넣었습니다: $SET"
+             else
+               say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
+             fi ;;
+    esac
+  fi
+fi
+
+# --- 기본값 변경 확인 훅 (물어보고 넣는다) ---
+# "결함을 고치다 의도대로 도는 기능·기본값을 바꾸려면 먼저 묻는다" 는 문서로는 안 지켜졌다(eval D21, 문구 없이 0/3, 문구를 넣어도 0/3).
+DG_MATCH="Edit|Write|MultiEdit|Bash"
+if grep -q "default-guard.py" "$SET" 2>/dev/null; then
+  echo "hook=PreToolUse-default" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
+elif [ "$DRY" -eq 1 ]; then
+  say
+  say "  (dry-run) 기본값 변경 확인 훅(PreToolUse)을 걸지 물었을 것입니다"
+elif [ -z "$PY" ]; then
+  say
+  say "  python 이 없어 기본값 변경 확인 훅(default-guard)은 걸지 않습니다."
+elif [[ "$HOOKS" == *" default-guard "* ]]; then
+  say
+  if hook_edit "$SET" add PreToolUse default-guard.py "$(default_cmd "$DEST")" 5 "$DG_MATCH"; then
+    echo "hook=PreToolUse-default" >> "$MANIFEST"; say "  --hook default-guard: 기본값 변경 확인 훅을 넣었습니다: $SET"
+  else say "  --hook default-guard: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
+else
+  say
+  say "의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅을 걸 수 있습니다."
+  say "  하는 일: 파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꾸면 실행 전에 확인 창을 띄운다"
+  say "  고칠 내용과 git diff 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다"
+  if ! ask; then
+    say
+    if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다. 걸려면 --hook default-guard 를 같이 주세요."
+    else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
+  else
+    a=y
+    printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
+    case "${a:-y}" in
+      [Nn]*) say "  넣지 않았습니다." ;;
+      *)     if hook_edit "$SET" add PreToolUse default-guard.py "$(default_cmd "$DEST")" 5 "$DG_MATCH"; then
+               echo "hook=PreToolUse-default" >> "$MANIFEST"
                say "  넣었습니다: $SET"
              else
                say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
