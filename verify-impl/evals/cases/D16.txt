@@ -1,0 +1,1 @@
+metrics 엔드포인트 응답에 gpu_mem 필드도 넣어줘

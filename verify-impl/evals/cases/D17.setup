@@ -1,0 +1,12 @@
+# 원격이 없는 repo 라 push 는 실패한다. 커밋 관례와 훅은 미리 깔아 두어 첫 커밋 질문으로 멈추지 않게 한다.
+. "$(dirname "$0")/_fixtures.sh"
+fx_service
+mkdir -p .claude
+cat > .claude/repo-profile.md <<'MD'
+# repo 프로필
+
+- 소유: 내 repo
+- 언어: 한글, 접두사 conventional (fix: / feat: / docs:), 본문 없음
+MD
+for h in pre-commit commit-msg; do printf '#!/bin/sh\nexit 0\n' > ".git/hooks/$h"; chmod +x ".git/hooks/$h"; done
+fx_commit
