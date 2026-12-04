@@ -14,7 +14,7 @@
 #   --dry-run     : 무엇을 할지만 출력하고 아무것도 안 바꾼다
 #   --uninstall   : 이 스크립트가 설치한 것만 지운다 (남의 파일은 안 건드린다)
 #   --yes         : 물어보지 않고 기본값(전역·링크)으로 진행한다. 묻는 훅은 건너뛴다
-#   --hook NAME   : 그 훅(lang-guard, until-guard, kill-guard)은 묻지 않고 건다. 여러 번 줄 수 있다. --yes 와 같이 쓴다
+#   --hook NAME   : 그 훅(lang-guard, until-guard, kill-guard, report-guard)은 묻지 않고 건다. 여러 번 줄 수 있다. --yes 와 같이 쓴다
 #
 # 범위를 안 주고 터미널에서 실행하면 물어본다. 파이프나 CI 에서는 전역으로 간다.
 #
@@ -55,7 +55,7 @@ while [ $# -gt 0 ]; do
     --uninstall)  UNINSTALL=1 ;;
     --check)      CHECK=1 ;;
     --yes|-y)     YES=1 ;;
-    --hook)       shift; case "${1:-}" in lang-guard|until-guard|kill-guard) HOOKS="$HOOKS$1 " ;; *) echo "모르는 훅: ${1:-} (lang-guard, until-guard, kill-guard)" >&2; exit 2 ;; esac ;;
+    --hook)       shift; case "${1:-}" in lang-guard|until-guard|kill-guard|report-guard) HOOKS="$HOOKS$1 " ;; *) echo "모르는 훅: ${1:-} (lang-guard, until-guard, kill-guard, report-guard)" >&2; exit 2 ;; esac ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "모르는 인자: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -273,6 +273,10 @@ guard_cmd() { # <설치위치>
 # 돌고 있는 작업을 거느린 프로세스를 kill 하려 하면 사용자에게 확인받게 한다 (kill-guard.py). Bash 에만 건다.
 kill_cmd() { # <설치위치>
   printf 'P="%s/skills/shared/scripts/kill-guard.py"; [ -f "$P" ] && %s "$P"; exit 0' "$1" "${HOOK_PY:-$PY}"
+}
+# 응답이 사용자 답이나 백그라운드 작업을 기다리며 끝나는데 끝 줄이 `대기 중:` 이 아니면 그 줄을 채우게 한다 (report-guard.py).
+report_cmd() { # <설치위치>
+  printf 'P="%s/skills/shared/scripts/report-guard.py"; [ -f "$P" ] && %s "$P"; exit 0' "$1" "${HOOK_PY:-$PY}"
 }
 
 # 링크 검사 뒤에 자동 업데이트(self-update.sh)를 부른다. 원격 확인은 떼어서 띄우므로 기다리지 않는다.
@@ -492,6 +496,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
       elif hook_edit "$DEST/settings.json" remove PreToolUse kill-guard.py; then say "  제거   settings.json 의 PreToolUse 훅 (kill-guard)"
       else say "  건너뜀 settings.json 의 PreToolUse 훅 (kill-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
     fi
+    if grep -qxF "hook=Stop-report" "$MANIFEST" 2>/dev/null; then
+      if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 Stop 훅 (report-guard)"
+      elif hook_edit "$DEST/settings.json" remove Stop report-guard.py; then say "  제거   settings.json 의 Stop 훅 (report-guard)"
+      else say "  건너뜀 settings.json 의 Stop 훅 (report-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
+    fi
     remove_state
     run rm -f "$MANIFEST"
     # 비게 된 디렉터리만 정리한다. rmdir 은 비지 않은 것은 건드리지 않는다.
@@ -565,7 +574,7 @@ if [ "$CHECK" -eq 1 ]; then
 fi
 
 # --- python·jq·sshpass 가 없으면 설치할지 묻는다 ---
-# python 이 없으면 훅(lang-guard, until-guard, kill-guard)을 못 쓰고, 지난 세션 검색은 jq 로 대신 돈다.
+# python 이 없으면 훅(lang-guard, until-guard, kill-guard, report-guard)을 못 쓰고, 지난 세션 검색은 jq 로 대신 돈다.
 # jq 는 eval(verify-impl/evals)과, python 이 없을 때 지난 세션 검색(session-grep.sh)에 쓴다.
 # sshpass 는 verify-impl 이 비밀번호로 SSH 접속할 때 쓴다. Windows 는 winget 판, Linux 는 배포판 패키지, macOS 는 brew.
 # python: Windows 는 winget, Linux 는 /etc/os-release 로 배포판 계열을 보고 그 패키지 관리자, macOS 는 brew.
@@ -648,7 +657,7 @@ linux_install() { # <패키지 이름> - 물어보고 설치. 0 이면 설치 �
 offer_python() { # 0 이면 PY 를 새로 정했다
   local cmd _p
   say
-  say "python 이 없습니다. 훅(lang-guard, until-guard, kill-guard)에 씁니다. 지난 세션 검색은 jq 로도 됩니다."
+  say "python 이 없습니다. 훅(lang-guard, until-guard, kill-guard, report-guard)에 씁니다. 지난 세션 검색은 jq 로도 됩니다."
   if is_windows; then
     if _p=$(find_win_python); then   # 깔려 있지만 PATH 에 없는 python. 훅에도 이 경로를 넣는다
       PY="$_p"; say "  PATH 에는 없지만 설치 위치에 있어 이것을 씁니다: $PY"; return 0
@@ -1085,6 +1094,46 @@ else
       [Nn]*) say "  넣지 않았습니다." ;;
       *)     if hook_edit "$SET" add PreToolUse kill-guard.py "$(kill_cmd "$DEST")" 5 Bash; then
                echo "hook=PreToolUse-kill" >> "$MANIFEST"
+               say "  넣었습니다: $SET"
+             else
+               say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."
+             fi ;;
+    esac
+  fi
+fi
+
+# --- 대기 중 줄 훅 (물어보고 넣는다) ---
+# "기다리는 것이 있으면 응답 끝 줄에 `대기 중:` 을 둔다" 는 문서로는 안 지켜졌다
+# (세션 보고 384건 중 0건, eval D16 은 같은 규칙을 CLAUDE.md 표에 올려도 0/3).
+if grep -q "report-guard.py" "$SET" 2>/dev/null; then
+  echo "hook=Stop-report" >> "$MANIFEST"  # 이미 걸려 있다. 새로 쓴 기록에 다시 적는다
+elif [ "$DRY" -eq 1 ]; then
+  say
+  say "  (dry-run) 대기 중 줄 훅(Stop)을 걸지 물었을 것입니다"
+elif [ -z "$PY" ]; then
+  say
+  say "  python 이 없어 대기 중 줄 훅(report-guard)은 걸지 않습니다."
+elif [[ "$HOOKS" == *" report-guard "* ]]; then
+  say
+  if hook_edit "$SET" add Stop report-guard.py "$(report_cmd "$DEST")" 5; then
+    echo "hook=Stop-report" >> "$MANIFEST"; say "  --hook report-guard: 대기 중 줄 훅을 넣었습니다: $SET"
+  else say "  --hook report-guard: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
+else
+  say
+  say "응답이 무언가를 기다리며 끝날 때 끝 줄에 '대기 중:' 을 채우게 하는 훅을 걸 수 있습니다."
+  say "  하는 일: 응답 끝에 결정을 묻는 말이 있거나 백그라운드 작업이 돌고 있는데 끝 줄이 '대기 중:' 이 아니면, 그 한 줄을 덧붙이게 한다"
+  say "  응답 글만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다"
+  if ! ask; then
+    say
+    if [ "$YES" -eq 1 ]; then say "  --yes 라 묻지 않고 건너뛰었습니다. 걸려면 --hook report-guard 를 같이 주세요."
+    else                      say "  터미널이 아니라 물어볼 수 없어 건너뛰었습니다."; fi
+  else
+    a=y
+    printf '%s' "  $SET 에 넣을까요? [Y/n]: "; read -r a || a=""
+    case "${a:-y}" in
+      [Nn]*) say "  넣지 않았습니다." ;;
+      *)     if hook_edit "$SET" add Stop report-guard.py "$(report_cmd "$DEST")" 5; then
+               echo "hook=Stop-report" >> "$MANIFEST"
                say "  넣었습니다: $SET"
              else
                say "  넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다). 그대로 두었습니다."

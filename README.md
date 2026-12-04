@@ -97,7 +97,13 @@ Bash 명령에 상한 없는 `until` 루프나 `sleep` 이 든 `while` 루프가
 실행하지 않고 이유를 모델에게 돌려줍니다. `/proc` 를 보므로 리눅스에서만 동작하고, 대상을 정할 수 없는 명령(`kill $PID`)은 통과시킵니다.
 판정은 `shared/scripts/test-kill-guard.sh` 로 시험합니다.
 
-`--yes` 로 설치하면 이 세 훅은 묻지 않고 건너뜁니다. 같이 걸려면 `--hook lang-guard`, `--hook until-guard`, `--hook kill-guard` 를 줍니다.
+이어서 **무언가를 기다리며 끝나는 응답의 끝 줄을 `대기 중:` 으로 채우게 하는 훅**(`shared/scripts/report-guard.py`, Stop)을 걸지 물어봅니다.
+응답 끝 부분에 결정을 묻는 말("정해 주세요", "~할까요?", a/b 선택지)이 있거나 백그라운드 작업이 돌고 있는데 끝 줄이 `대기 중:` 이 아니면,
+응답을 끝내지 못하게 하고 `대기 중: <무엇을 기다리는지>` 한 줄을 덧붙이게 합니다. 한 응답에 한 번만 알립니다.
+보고 규칙 문서에 적어 두었지만 일주일치 보고 384건에서 이 줄이 한 번도 안 나왔고, "다 끝난거야?" 를 다시 묻는 일이 이어져서 넣었습니다.
+판정은 `shared/scripts/test-report-guard.sh` 로 시험합니다.
+
+`--yes` 로 설치하면 이 네 훅은 묻지 않고 건너뜁니다. 같이 걸려면 `--hook lang-guard`, `--hook until-guard`, `--hook kill-guard`, `--hook report-guard` 를 줍니다.
 
 **python·jq·sshpass 가 없으면 설치할지 물어봅니다.** 실행할 명령을 보여 주고 `[Y/n]` 로 묻습니다.
 

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# report-guard.py 의 판정을 시험한다. 훅 입력 JSON 을 stdin 으로 넣고 막는지(decision block) 보기만 한다.
+# 세션을 안 띄우므로 즉시 끝난다. 실제 세션에서 막고 이어 쓰는지는 eval D16 (훅 = report-guard) 이 본다.
+#
+# usage: shared/scripts/test-report-guard.sh
+#   RG=<경로> 를 주면 그 판정기를 시험한다. 판정을 일부러 망가뜨린 사본으로 이 시험이 실패를 잡는지 볼 때 쓴다.
+# exit: 0=전부 통과  1=실패 있음  2=python 이 없음
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+HOOK="${RG:-$HERE/report-guard.py}"
+PY=""
+for _c in python3 python py; do
+  command -v "$_c" >/dev/null 2>&1 && "$_c" -c 'import sys' >/dev/null 2>&1 && { PY="$_c"; break; }
+done
+[ -n "$PY" ] || { echo "python 이 없습니다"; exit 2; }
+
+PASS=0; FAIL=0
+# 훅 입력을 만든다. 글은 인자로 받아 python 이 JSON 으로 감싼다 (따옴표·줄바꿈을 셸에서 이스케이프하지 않는다)
+mk() { # <글> [stop_hook_active 0|1] [background_tasks 개수] [transcript 경로]
+  "$PY" -c 'import json,sys
+t,a,n,tp=sys.argv[1],sys.argv[2]=="1",int(sys.argv[3]),sys.argv[4]
+d={"hook_event_name":"Stop","stop_hook_active":a,"background_tasks":[{"id":"t%d"%i,"status":"running"} for i in range(n)]}
+if t!="-": d["last_assistant_message"]=t
+if tp: d["transcript_path"]=tp
+print(json.dumps(d,ensure_ascii=False))' "$1" "${2:-0}" "${3:-0}" "${4:-}"
+}
+expect() { # <block|pass> <설명> <훅 입력>
+  local want="$1" what="$2" out rc got
+  out=$(printf '%s' "$3" | "$PY" "$HOOK"); rc=$?
+  if [ "$rc" -ne 0 ]; then FAIL=$((FAIL+1)); printf '  실패  %s: 종료 코드 %s\n' "$what" "$rc"; return; fi
+  if printf '%s' "$out" | grep -q '"decision": "block"'; then got=block; else got=pass; fi
+  if [ "$got" = "$want" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  실패  %s: %s 여야 하는데 %s\n' "$what" "$want" "$got"; fi
+}
+
+ASK='포트 변경 설계입니다.
+
+1. 9090 으로 바꿉니다 (추천)
+2. 그대로 둡니다
+
+어느 쪽으로 할까요?'
+ASK_AB='넣을지 정할 것이 하나 있습니다.
+- a. 넣는다
+- b. 넣지 않는다'
+DONE='포트를 9090 으로 바꿔 커밋했습니다 (`a1b2c3d`). push 도 끝났습니다.'
+MID_QUOTE='사용자가 "이거 할까요?" 라고 물었던 것은 위 표에 정리했습니다.
+'"$(printf '%.0s본문 줄입니다. 결정을 묻지 않는 보고입니다.\n' $(seq 1 60))"'
+끝났습니다.'
+
+echo "== 결정을 묻는데 끝 줄이 대기 중이 아님"
+expect block "할까요? 로 끝남"                       "$(mk "$ASK")"
+expect block "a/b 선택지만 있음"                    "$(mk "$ASK_AB")"
+echo "== 끝 줄이 대기 중"
+expect pass  "대기 중 줄로 끝남"                     "$(mk "$ASK
+
+대기 중: 포트를 바꿀지 (위 1 / 2)")"
+expect pass  "대기 중 줄이 굵게·목록 표시를 달고 있음" "$(mk "$ASK
+
+- **대기 중:** 포트를 바꿀지 (위 1 / 2)")"
+echo "== 기다리는 것이 없음"
+expect pass  "완료 보고"                             "$(mk "$DONE")"
+expect pass  "앞부분 인용 속 물음은 끝 부분이 아님"     "$(mk "$MID_QUOTE")"
+echo "== 백그라운드 작업"
+expect block "결정 질문 없이 백그라운드 작업이 돎"     "$(mk "$DONE" 0 1)"
+expect pass  "백그라운드 작업 + 대기 중 줄"           "$(mk "$DONE
+대기 중: CI (20분쯤)" 0 1)"
+echo "== 다시 막지 않음·깨지지 않음"
+expect pass  "stop_hook_active 면 다시 막지 않음"     "$(mk "$ASK" 1)"
+expect pass  "빈 입력"                               ""
+expect pass  "JSON 이 아님"                          "not json"
+expect pass  "응답 글이 없음"                         "$(mk "-")"
+
+echo "== last_assistant_message 가 없으면 기록 파일에서 읽음"
+TMPD=$(mktemp -d)
+TR="${TMPD:?}/t.jsonl"
+"$PY" -c 'import json,sys
+print(json.dumps({"type":"user","message":{"content":"포트 바꿔줘"}},ensure_ascii=False))
+print(json.dumps({"type":"assistant","message":{"content":[{"type":"text","text":sys.argv[1]}]}},ensure_ascii=False))' "$ASK" > "$TR"
+expect block "기록 파일의 마지막 글이 결정 질문"        "$(mk "-" 0 0 "$TR")"
+rm -f "${TR:?}"; rmdir "${TMPD:?}"
+
+printf '\n%d개 중 %d개 통과, %d개 실패\n' "$((PASS+FAIL))" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
