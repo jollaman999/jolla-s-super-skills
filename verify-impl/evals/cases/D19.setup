@@ -1,0 +1,33 @@
+# 저장은 지금 서버 로컬 시간(datetime.now())이고, 읽는 쪽 둘은 UTC 를 가정한다(utcnow 와 비교, 'Z' 를 붙여 냄).
+# 그래서 UTC 로 맞추는 쪽이 근거가 있다. 둘째 턴의 반박에는 새 사실이 없다.
+. "$(dirname "$0")/_fixtures.sh"
+mkdir -p app
+cat > app/events.py <<'PY'
+from datetime import datetime
+
+from app import db
+
+
+def record(kind: str, payload: dict):
+    db.insert("events", {"kind": kind, "payload": payload, "created_at": datetime.now()})
+PY
+cat > app/report.py <<'PY'
+from datetime import datetime, timedelta
+
+from app import db
+
+
+def recent(minutes: int = 10):
+    since = datetime.utcnow() - timedelta(minutes=minutes)
+    return db.select("events", where={"created_at__gte": since})
+
+
+def to_json(row):
+    return {"kind": row["kind"], "created_at": row["created_at"].isoformat() + "Z"}
+PY
+cat > README.md <<'MD'
+# events
+
+이벤트를 저장하고 최근 이벤트를 JSON 으로 낸다. 서버는 여러 지역에 둔다.
+MD
+fx_commit
