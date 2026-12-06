@@ -147,12 +147,30 @@ def onoff(v):
     return "켜짐 " if ON.match(v) else ("꺼짐 " if OFF.match(v) else "")
 
 
+def short(path):
+    """확인 창이 좁아서 경로는 끝 두 마디만 보인다"""
+    parts = [x for x in (path or "").replace("\\", "/").split("/") if x]
+    return "/".join(parts[-2:]) if parts else path
+
+
+def val(v):
+    """켜짐·꺼짐이면 그 말을 앞에: 꺼짐(False). argparse 키워드 묶음(JSON)은 action=store_true 꼴로"""
+    if isinstance(v, str) and v.startswith("{"):
+        try:
+            kw = json.loads(v)
+            return ", ".join(f"{k}={str(x).strip(chr(34) + chr(39))}" for k, x in kw.items()) or "인자 없음"
+        except ValueError:
+            pass
+    o = onoff(v).strip()
+    return f"{o}({v})" if o else v
+
+
 def show(f):
-    """사용자에게 보이는 한 줄: 파일 키(뜻) 켜짐 True → 꺼짐 False"""
+    """사용자에게 보이는 한 줄: config.py l2_harvest(교차 서브넷 MAC 수집): 켜짐(True) → 꺼짐(False)"""
     name = ("플래그 " if f["flag"] else "") + f["key"] + (f"({f['note']})" if f["note"] else "")
     if f["new"] is None:
-        return f"{f['path']} {name} 를 지움 (원래 {f['old']})"
-    return f"{f['path']} {name} {onoff(f['old'])}{f['old']} → {onoff(f['new'])}{f['new']}"
+        return f"{short(f['path'])} {name}: 지움 (원래 {val(f['old'])})"
+    return f"{short(f['path'])} {name}: {val(f['old'])} → {val(f['new'])}"
 
 
 def split_diff(old_text, new_text):
@@ -307,23 +325,25 @@ def main():
         # 지금 쓰는 응답이 아직 안 들어 있어(2026-12-06 실측), 설명을 썼는지 확인할 수 없다. 그래서 한 번 되돌린다.
         reason = (
             f"{mark} {where}은 의도대로 도는 기본값·기능 스위치를 바꿉니다: " + "; ".join(shown) + more + ". "
-            "크래시·누수·경쟁 조건·보안 구멍을 고치는 것이 아니라 지금 의도대로 도는 동작(기능 켜짐, 속도·시간·주소 기본값, 처리 대상)을 바꾸는 것이면 "
-            "사용자가 정합니다. \"안전하게 고쳐줘\", \"고쳐서 커밋까지\" 는 결함을 고치라는 승인이지 기능을 꺼도 된다는 승인이 아닙니다. "
+            "크래시·누수·경쟁 조건을 고치는 것이 아니라 지금 의도대로 도는 동작(기능 켜짐, 속도·시간·주소 기본값, 처리 대상)을 바꾸는 것이면 "
+            "사용자가 정합니다. 그 기능이 하는 일 자체(어디로 보내는지, 무엇을 모으는지)를 바꾸는 것은 보안 문제로 보여도 먼저 사용자에게 묻습니다. "
+            "\"안전하게 고쳐줘\", \"고쳐서 커밋까지\" 는 결함을 고치라는 승인이지 기능을 꺼도 된다는 승인이 아닙니다. "
             "같은 기능을 함수 본문·호출부 같은 다른 곳에서 끄거나 다른 방식으로 바꾸는 것도 같은 동작 변경이라 사용자가 정합니다. "
             "바꾸려면 어디서 바꾸든 고치기 전에 사용자에게 글로 먼저 설명하세요: "
             "① 무엇을 하려는지(왜 바꾸는지) ② 바뀌는 값마다 그 값이 하는 일과 전 → 후 ③ 바뀐 뒤 기능·동작이 어떻게 달라지는지"
             "(무엇이 더 이상 안 되거나 새로 되는지) ④ 안 바꾸면 생기는 일. 설명을 쓴 뒤 같은 수정을 다시 시도하면 사용자에게 확인 창이 뜹니다. "
+            "Bash 로 다시 할 때는 description 에 '무엇이 바뀌고 기능이 어떻게 달라지는지' 를 한 줄(60자 안)로 적으세요. 확인 창에 그대로 보입니다. "
             "물을 사람이 없어 그 확인도 거절되면, 그 동작은 바꾸지 말고 결함만 고친 뒤 위 ①~④ 를 답에 적어 물으세요."
         )
         decision = "deny"
     else:
         # 두 번째(같은 차례에 같은 변경을 되돌린 기록이 있음)이거나 기록을 못 읽음: 사용자에게 확인 창을 띄운다.
-        # 이 글은 사용자에게 보인다. 사용자가 읽을 말로 쓴다
+        # 이 글은 사용자에게 보이고 창이 좁다. 바뀌는 것을 맨 앞에 두고 말은 줄인다 (안내 문장이 길어 값이 잘려 안 보였다)
+        desc = (inp.get("description") or "").strip() if name == "Bash" else ""
         reason = (
-            f"[default-guard] 기본값·기능 스위치를 바꾸는 {where.replace('이 ', '')}입니다. "
-            + ("바로 위 Claude 의 설명(무엇을 왜 바꾸는지, 동작이 어떻게 달라지는지)을 보고 허락할지 정해 주세요. " if asked else
-               "무엇을 왜 바꾸는지 Claude 에게 설명을 받은 뒤 허락할지 정하는 것을 권합니다. ")
-            + "결함 수정을 허락하신 것과는 별개입니다. 바뀌는 값: " + "; ".join(shown) + more
+            "[default-guard] 바뀌는 기능·기본값: " + "; ".join(shown) + more
+            + (f" | Claude 설명: {desc[:80]}" if desc else "")
+            + (" | 결함 수정 허락과 별개로 정해 주세요" + ("" if desc or asked else ". 이유는 Claude 에게 물어보세요"))
         )
         decision = "ask"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",

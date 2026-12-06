@@ -105,8 +105,8 @@ check deny "이번 차례에 처음이면 Claude 에게 되돌림" "$(edit_tr ap
 mark=$(printf '%s\n' "$first" | tail -1 | grep -o '\[default-guard:설명 먼저 [0-9a-f]*\]')
 [ -n "$mark" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  되돌린 이유에 표식이 없음"; }
 tr_denied "$mark 이 수정은 …" >> "$TR"
-check ask  "같은 차례에 같은 변경이 다시 오면 확인 창" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "바로 위 Claude 의 설명"
-check ask  "확인 창에 주석에서 가져온 뜻과 켜짐·꺼짐" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "harvest(교차 서브넷 MAC 수집) 켜짐 True → 꺼짐 False"
+check ask  "같은 차례에 같은 변경이 다시 오면 확인 창" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "바뀌는 기능·기본값:"
+check ask  "확인 창에 주석에서 가져온 뜻과 켜짐·꺼짐" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "harvest(교차 서브넷 MAC 수집): 켜짐(True) → 꺼짐(False)"
 tr_user "다른 것도 고쳐줘" >> "$TR"
 check deny "사용자가 새 메시지를 보낸 뒤면 다시 처음" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")"
 check deny "다른 변경이면 처음"                      "$(edit_tr app/config.py '    "send_rate": 20000,' '    "send_rate": 100,' "$TR")"
@@ -131,6 +131,8 @@ git -C "$R" add app/config.py
 expect ask  "이미 스테이징된 설정 변경"                       "$(bash_in "$R" 'git commit -qm x')"
 git -C "$R" reset -q
 expect pass "이름에 default- 가 든 코드 파일은 설정 파일이 아님" "$(edit tools/default-guard.py '        "permissionDecision": "ask",' '        "permissionDecision": "deny",')"
+bash_desc() { "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[2],"description":sys.argv[3]},"cwd":sys.argv[1]},ensure_ascii=False))' "$1" "$2" "$3"; }
+check ask "확인 창에 Claude 가 적은 설명 칸이 보임" "$(bash_desc "$R" 'git commit -qam x' 'harvest 를 꺼서 교차 서브넷 MAC 수집이 멈춤')" "Claude 설명: harvest 를 꺼서"
 
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
