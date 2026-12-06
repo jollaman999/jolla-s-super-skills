@@ -180,7 +180,7 @@ fast-forward 는 조건이 맞으면 잃는 것이 없습니다.
 
 ```
 skills 를 1d19bef → c0d83b1 로 업데이트했습니다 (커밋 2개)
-skills 가 원격보다 2커밋 뒤처졌지만 추적 파일에 커밋하지 않은 변경이 있어서 업데이트하지 않았습니다. 직접: git -C ~/ai/skills pull --ff-only
+skills 가 원격보다 2커밋 뒤처졌지만 추적 파일에 커밋하지 않은 변경이 있어서 업데이트하지 않았습니다. 직접: git -C <repo> pull --ff-only
 새 훅이 생겼습니다: 기본값 변경 확인 훅(default-guard). 하는 일: 파일 수정이나 git commit 이 ... 확인 창을 띄운다. 걸지는 사용자가 정합니다. 걸려면: <repo>/install.sh --global --yes --hook default-guard
 ```
 
