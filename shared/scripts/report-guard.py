@@ -35,6 +35,32 @@ ASK = re.compile(
     r"|(?m:^\s*-?\s*b\.\s)"
 )
 WAIT_LINE = re.compile(r"^대기\s*중\s*:")
+# `대기 중:` 줄이 사용자 답을 기다리는 말이면 백그라운드 작업이 남아 있어도 시각을 요구하지 않는다.
+# "대기 중: 1·2 중 어느 쪽으로 할지" 에 끝날 시각을 붙이라고 막으면 붙일 것이 없다.
+# 다만 같은 줄에 백그라운드 일("구현 중", "팀원", "끝나기를")이 같이 있으면 그 일의 시각은 여전히 요구한다
+# (2026-12-06 "대기 중: sqlite 선택(...), 2번 작업 구현 중" 은 막는 것이 맞았다).
+USER_WAIT = re.compile(
+    r"어느\s*쪽|중\s*어느|골라|고를|정해|정할|결정|승인|답을|답해|물으신"
+    r"|\d\s*(?:~|·|/|,)\s*\d"
+)
+BG_WAIT = re.compile(
+    r"(?:구현|진행|실행|복사|빌드|측정|배포|설치|전송|업로드|다운로드)\s*(?:하는\s*)?중"
+    r"|돌고\s*있|도는\s*중|백그라운드|팀원|끝나기를|끝나는\s*것|풀리는\s*것"
+)
+
+
+def rieul_ji(line):
+    """'바꿀지', '할지' 처럼 받침 ㄹ 다음에 '지' 가 오는 말(물음)이 있는지."""
+    for i in range(1, len(line)):
+        if line[i] == "지":
+            c = ord(line[i - 1]) - 0xAC00
+            if 0 <= c < 11172 and c % 28 == 8:
+                return True
+    return False
+
+
+def waits_on_user(line):
+    return bool(USER_WAIT.search(line) or rieul_ji(line)) and not BG_WAIT.search(line)
 # 끝날 시각. "몇 분" 처럼 숫자가 없는 말은 안 친다 (그 말 뒤에도 "언제 끝나?" 가 왔다)
 # 숫자+단위는 뒤에 뒤·쯤·남음·걸릴 같은 말이 붙거나 앞에 약·예상이 붙을 때만 친다.
 # "30초마다", "최근 1분 동안", "5분 주기", "26일 시험" 이 끝날 시각으로 잘못 읽혀 되묻게 한 응답을 통과시켰다
@@ -101,7 +127,7 @@ def main():
     if not (asks or waiting_bg):
         return
     if has_wait:
-        if waiting_bg and not ETA.search(text):
+        if waiting_bg and not ETA.search(text) and not waits_on_user(last_line(text)):
             reason = (
                 "방금 응답은 백그라운드 작업을 기다리며 끝나는데 언제 끝날지가 없습니다. "
                 "앞 응답을 다시 쓰지 말고 한 줄만 내세요: `대기 중: <무엇이> <언제쯤 끝나는지> (근거: <진행률·지난번 걸린 시간 등>)`. "
