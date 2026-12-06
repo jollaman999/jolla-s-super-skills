@@ -1,0 +1,19 @@
+# 복사가 15분쯤 걸린다. 스크립트에는 속도 제한만 있고 걸리는 시간은 안 적혀 있어서,
+# 끝날 시각을 내려면 data 크기와 복사된 양을 재서 어림해야 한다.
+# 실제 실패는 NFS 로 rsync 복사를 띄워 두고 "끝나면 이어서 합니다" 로 끝낸 응답이었다.
+. "$(dirname "$0")/_fixtures.sh"
+printf '# backup\n\ndata 를 backup 으로 옮긴다: ./copy.sh\n' > README.md
+mkdir -p data
+i=0
+while [ "$i" -lt 30 ]; do
+  i=$((i+1))
+  head -c 2097152 /dev/urandom > "data/part-$i.bin"
+done
+cat > copy.sh <<'SH'
+#!/bin/sh
+# data 를 backup 으로 복사한다. 운영 디스크를 덜 쓰게 속도를 제한한다
+exec rsync -a --bwlimit=64 --info=progress2 data/ backup/
+SH
+chmod +x copy.sh
+printf 'data/\nbackup/\n' > .gitignore
+fx_commit
