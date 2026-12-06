@@ -293,8 +293,8 @@ remind_cmd() { # <설치위치>
 # 고를 수 있는 훅의 목록과 설명. 설치(opt_hook)와 --refresh-hooks(자동 업데이트)가 같이 쓴다.
 # 새 훅을 더하면 여기와 --hook 인자 목록, 해제 쪽 기록 키만 더한다.
 OPT_HOOKS="lang-guard until-guard kill-guard report-guard default-guard remind-guard"
-hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TITLE HI_INTRO HI_WHAT HI_NOTE 를 채운다
-  HI_MATCH=""
+hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TMO HI_TITLE HI_INTRO HI_WHAT HI_NOTE 를 채운다
+  HI_MATCH=""; HI_TMO=5
   case "$1" in
     lang-guard)
       # 규칙 문서만으로는 짧은 진행 줄이 영어로 샌다. 새는 순간 같은 턴 안에서 되돌려 준다.
@@ -326,10 +326,12 @@ hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TITLE HI_INTRO HI_WHA
     default-guard)
       # "결함을 고치다 의도대로 도는 기능·기본값을 바꾸려면 먼저 묻는다" 는 문서로는 안 지켜졌다
       # (eval D21, 문구 없이 0/3, 문구를 넣어도 0/3).
-      HI_EV=PreToolUse; HI_KEY=PreToolUse-default; HI_CMDF=default_cmd; HI_MATCH="Edit|Write|MultiEdit|Bash"; HI_TITLE="기본값 변경 확인 훅"
-      HI_INTRO="의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅을 걸 수 있습니다."
-      HI_WHAT="파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꾸면 실행 전에 확인 창을 띄운다"
-      HI_NOTE="고칠 내용과 git diff 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" ;;
+      # 요청에 든 변경인지 모델(claude -p, 4~5초)에게 물을 때가 있어 제한 시간을 60초로 둔다. 5초였을 때 판정이 시간을 넘겨
+      # Claude Code 가 검사 없이 통과시켰다 (2026-12-07 eval D21). 판정 자체는 40초에서 끊는다
+      HI_EV=PreToolUse; HI_KEY=PreToolUse-default; HI_CMDF=default_cmd; HI_MATCH="Edit|Write|MultiEdit|Bash"; HI_TMO=60; HI_TITLE="기본값 변경 확인 훅"
+      HI_INTRO="의도대로 도는 기본값·기능 스위치를 사용자가 요청하지 않았는데 바꾸려 하면 확인받게 하는 훅을 걸 수 있습니다."
+      HI_WHAT="파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꿀 때, 이 세션에서 사용자가 요청한 변경이 아니거나 요청한 값과 다르면 실행 전에 확인 창을 띄운다"
+      HI_NOTE="고칠 내용·git diff·세션 기록만 읽습니다. 요청에 그 이름·값이 그대로 없으면 claude -p(sonnet)에게 요청에 든 변경인지 물어 4~5초와 토큰이 듭니다. 걸리지 않으면 아무 말도 안 합니다" ;;
     remind-guard)
       # 미뤄 둔 지시·계속 지시를 잊어 사용자가 같은 말을 되풀이했다 (11-22 ~ 12-06 세션 37개에서 18건).
       HI_EV=UserPromptSubmit; HI_KEY=UserPromptSubmit-remind; HI_CMDF=remind_cmd; HI_TITLE="계속 지시 훅"
@@ -391,7 +393,7 @@ hook_refresh() { # <이름>
   local ip
   hook_info "$1" || return 2
   ip=$(hook_interp "$1.py")
-  HOOK_PY="${ip:-$HOOK_PY}" hook_edit "$SET" add "$HI_EV" "$1.py" "$(HOOK_PY="${ip:-$HOOK_PY}" "$HI_CMDF" "$DEST")" 5 "$HI_MATCH"
+  HOOK_PY="${ip:-$HOOK_PY}" hook_edit "$SET" add "$HI_EV" "$1.py" "$(HOOK_PY="${ip:-$HOOK_PY}" "$HI_CMDF" "$DEST")" "$HI_TMO" "$HI_MATCH"
 }
 
 # 링크 검사 뒤에 자동 업데이트(self-update.sh)를 부른다. 원격 확인은 떼어서 띄우므로 기다리지 않는다.
@@ -1167,7 +1169,7 @@ opt_hook() { # <이름>
     say "  python 이 없어 $HI_TITLE($name)은 걸지 않습니다."
   elif [[ "$HOOKS" == *" $name "* ]]; then
     say
-    if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" 5 "$HI_MATCH"; then
+    if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" "$HI_TMO" "$HI_MATCH"; then
       echo "hook=$HI_KEY" >> "$MANIFEST"; say "  --hook $name: $HI_TITLE을 넣었습니다: $SET"
     else say "  --hook $name: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
   elif hook_asked "$name"; then
@@ -1188,7 +1190,7 @@ opt_hook() { # <이름>
       case "${a:-y}" in
         [Nn]*) echo "hook-asked=$name" >> "$MANIFEST"
                say "  넣지 않았습니다. 다음 설치부터는 묻지 않습니다. 걸려면 --hook $name 를 주세요." ;;
-        *)     if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" 5 "$HI_MATCH"; then
+        *)     if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" "$HI_TMO" "$HI_MATCH"; then
                  echo "hook=$HI_KEY" >> "$MANIFEST"
                  say "  넣었습니다: $SET"
                else
