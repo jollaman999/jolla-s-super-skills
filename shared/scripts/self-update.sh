@@ -214,6 +214,9 @@ refresh_hooks() {
       "새 훅: "*)
         IFS='|' read -r name title what <<<"${line#새 훅: }"
         emit "새 훅이 생겼습니다: $title($name). 하는 일: $what. 걸지는 사용자가 정합니다. 걸려면: $REPO/install.sh $where --yes --hook $name" ;;
+      # 계속 지시 훅이 걸려 있어 상태줄을 감쌌으면 알린다. 사용자 설정(statusLine)을 바꾼 것이라서다
+      "  상태줄을 usage-tap.py 로 감쌌습니다"*)
+        emit "skills 업데이트가 상태줄을 감쌌습니다(계속 지시 훅의 사용 한도 알림용). 상태줄 모양은 그대로입니다. 되돌리기: python3 $CFG/skills/shared/scripts/usage-tap.py --unwrap" ;;
     esac
   done <<<"$out"
 }

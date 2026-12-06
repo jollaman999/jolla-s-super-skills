@@ -340,6 +340,27 @@ hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TITLE HI_INTRO HI_WHA
   esac
 }
 
+# 계속 지시 훅(remind-guard)의 한도 알림은 상태줄 입력에서만 한도를 읽을 수 있어서 상태줄을 usage-tap.py 로 감싼다.
+# 원래 상태줄 명령은 .jolla-skills.statusline-orig.json 에 두고 감싸개가 그대로 부르므로 화면은 같다.
+# 전역 설치에서만 한다. 프로젝트 설정에 상태줄을 넣으면 전역 상태줄을 가린다. 해제(--uninstall)가 되돌린다.
+wrap_statusline() {
+  [ "$DRY" -eq 1 ] && return 0
+  [ -n "$PY" ] || return 0
+  grep -q "remind-guard.py" "$SET" 2>/dev/null || return 0
+  if [ "$SCOPE" = project ]; then
+    say "  프로젝트 범위라 상태줄은 감싸지 않습니다. 한도 알림은 전역 설치에서만 나옵니다."
+    return 0
+  fi
+  local out
+  out=$(CLAUDE_CONFIG_DIR="$DEST" "$PY" "$DEST/skills/shared/scripts/usage-tap.py" --wrap 2>&1) || {
+    say "  상태줄을 감싸지 못했습니다 (한도 알림이 안 나옵니다): $out"; return 0; }
+  case "$out" in
+    *이미*) : ;;
+    *) say "  상태줄을 usage-tap.py 로 감쌌습니다. 모양은 그대로이고, 사용 한도가 80% 를 넘으면 계속 지시 훅이 알립니다."
+       say "    원래 설정: $DEST/.jolla-skills.statusline-orig.json  되돌리기: $PY $DEST/skills/shared/scripts/usage-tap.py --unwrap" ;;
+  esac
+}
+
 # 전에 물어본 훅인지. 설치 때 "N" 으로 거절했거나 자동 업데이트가 새 훅으로 알린 것이다. 다시 묻지 않는다.
 hook_asked() { grep -qxF "hook-asked=$1" "$MANIFEST" 2>/dev/null; }
 
@@ -554,6 +575,7 @@ if [ "$REFRESH" -eq 1 ]; then
       echo "hook-asked=$_h" >> "$MANIFEST"
     fi
   done
+  wrap_statusline
   exit 0
 fi
 
@@ -1178,6 +1200,7 @@ opt_hook() { # <이름>
 }
 
 for _h in $OPT_HOOKS; do opt_hook "$_h"; done
+wrap_statusline
 
 # --- 문서 도구 (why-hwp) ---
 # doc-write 가 hwp/hwpx 를 읽고 그림을 PNG 로 만들 때 쓴다. 실행 파일은 repo 에 넣지 않고 여기서 받는다.

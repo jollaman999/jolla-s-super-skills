@@ -121,7 +121,8 @@ Bash 로는 `git commit` 직전에 `git diff HEAD` 를 봅니다. heredoc·`sed 
 사용 한도(5시간·주간 중 큰 쪽)가 80% 를 넘으면 한도·초기화 시각과 이 PC 의 다른 Claude 세션 목록을 같이 붙입니다.
 80% 부터는 팀원·eval·병렬 작업을 줄이고 큰 작업 전에 묻게, 90% 부터는 새로 띄우지 말고 알리게 합니다. 그 아래에서는 아무것도 붙이지 않습니다.
 한도는 훅 입력에 없고 상태줄 입력에만 있어서, 상태줄 명령을 `shared/scripts/usage-tap.py` 로 감싸야 읽힙니다.
-`python3 ~/.claude/skills/shared/scripts/usage-tap.py --wrap` 으로 감싸고 `--unwrap` 으로 되돌립니다. 감싸도 상태줄 모양은 그대로이고(원래 명령을 그대로 부름),
+전역으로 설치하면서 이 훅을 걸면 `install.sh` 가 상태줄을 감쌉니다(자동 업데이트·다시 설치 때도 이 훅이 걸려 있으면 감쌉니다). 프로젝트 범위 설치에서는 전역 상태줄을 가리지 않게 감싸지 않습니다.
+직접 하려면 `python3 ~/.claude/skills/shared/scripts/usage-tap.py --wrap` 으로 감싸고 `--unwrap` 으로 되돌립니다. 감싸도 상태줄 모양은 그대로이고(원래 명령을 그대로 부름),
 모델을 부르지 않으니 토큰을 쓰지 않습니다. `install.sh --uninstall` 은 감싼 것을 먼저 되돌립니다. 시험은 `shared/scripts/test-usage-tap.sh` 입니다.
 판정은 `shared/scripts/test-remind-guard.sh` 로 시험합니다.
 
