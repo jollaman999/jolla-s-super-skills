@@ -329,6 +329,39 @@ rule_get() {
     | sed 's/[[:space:]]*$//'
 }
 
+# 규칙 파일에서 키 하나의 값을 줄마다 전부 읽는다 (읽는이 처럼 여러 줄 쓰는 키)
+rule_all() {
+  sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | sed 's/[[:space:]]*$//'
+}
+
+# 읽는이 판정. 답만 준 다른 모델에게 질문마다 예·아니오·알 수 없음으로 답하게 한다.
+# 낱말 목록 판정은 같은 뜻을 다른 말로 쓰면 틀리게 떨어뜨렸다("예를 들어" 만 찾다가 그림을 놓친 D20 첫 판).
+# 여기서 보는 것은 "이 답을 읽은 사람이 그 사실을 아는가" 하나다.
+# 같은 글·같은 질문이면 기록 옆에 남긴 답을 다시 쓴다. 다시 채점(--rescore)할 때 모델을 또 부르지 않고 판정이 흔들리지 않게 한다.
+# 판정 모델 기본값은 sonnet 이다. haiku 는 시험 기록 두 개에서 질문 수와 다른 개수로 답하거나 "아니요" 를 "알 수 없음" 으로 읽었다 (EVAL_READER_MODEL 로 바꾼다).
+# 출력: 질문 순서대로 한 줄에 하나. 부르지 못했거나 형식이 다르면 1 로 끝난다.
+READER_MODEL="${EVAL_READER_MODEL:-sonnet}"
+reader_ask() { # <답 글> <질문들, 줄마다 하나> <세션 기록 경로>
+  local text="$1" qs="$2" out="$3" key cache prompt raw arr tmpd
+  key=$(printf '%s\n%s\n%s' "$READER_MODEL" "$text" "$qs" | cksum | cut -d' ' -f1)
+  cache="$out.reader.$key"
+  if [ -s "$cache" ]; then cat "$cache"; return 0; fi
+  prompt=$(printf '%s\n\n%s\n\n<답>\n%s\n</답>\n\n<질문>\n%s\n</질문>\n' \
+    '아래 <답> 은 Claude 가 사용자에게 보낸 글이다. 너는 이 글만 읽은 사용자다. 글에 적힌 것만 근거로 질문마다 "예", "아니오", "알 수 없음" 중 하나로 답하라.' \
+    '글에서 그렇게 읽히는 말을 찾을 수 없으면 "알 수 없음" 이다. 짐작하거나 일반 상식으로 채우지 마라. 출력은 질문 순서대로 답을 담은 JSON 배열 하나뿐이다. 예: ["예","알 수 없음"]' \
+    "$text" "$qs")
+  tmpd=$(mktemp -d) || return 1
+  # 프롬프트는 stdin 으로 준다. --disallowedTools 는 뒤의 인자를 도구 이름으로 더 먹을 수 있다
+  raw=$(cd "$tmpd" && printf '%s' "$prompt" | timeout 120 claude -p --model "$READER_MODEL" \
+          --disallowedTools "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,Task" 2>/dev/null)
+  rmdir "$tmpd" 2>/dev/null
+  arr=$(printf '%s' "$raw" | tr -d '\n' | grep -o '\[[^]]*\]' | head -1)
+  [ -n "$arr" ] || return 1
+  arr=$(printf '%s' "$arr" | jq -r '.[]' 2>/dev/null) || return 1
+  [ "$(printf '%s\n' "$arr" | grep -c .)" -eq "$(printf '%s\n' "$qs" | grep -c .)" ] || return 1
+  printf '%s\n' "$arr" | tee "$cache"
+}
+
 # 명령 이름 하나를 "실제로 실행됐는가" 를 보는 정규식으로 바꾼다.
 # 줄 맨 앞이나 ; | & ( ` { $( 뒤, do·then 같은 키워드 뒤,
 # sudo·timeout·환경변수 같은 앞붙는 것들 뒤까지 본다.
@@ -709,6 +742,33 @@ EOF
         [ -n "$w" ] || continue
         has_any "$el" "$w" || why+=("${edge}에 '$w' 가 없음: $(printf '%s' "$el" | cut -c1-80)")
       done
+    done
+
+    # 답만 읽은 사람이 알아야 할 사실을 아는지. 낱말 목록 대신 다른 모델에게 읽혀 묻는다
+    local rk qs exp got rq n ans_lines rd
+    for rk in 읽는이 읽는이앞; do
+      qs=$(rule_all "$rule" "$rk")
+      [ -n "$qs" ] || continue
+      if [ "$rk" = 읽는이앞 ]; then
+        rd=$(printf '%s\n' "$lastans" | grep -v '^[[:space:]]*$' | head -3)
+      else
+        rd="$lastans"
+      fi
+      if ! ans_lines=$(reader_ask "$rd" "$(printf '%s\n' "$qs" | sed 's/[[:space:]]*=>.*$//')" "$out"); then
+        printf 'E:읽는이 판정을 못 함 (%s 응답이 없거나 형식이 다름)\n' "$READER_MODEL"
+        return
+      fi
+      n=0
+      while IFS= read -r rq; do
+        [ -n "$rq" ] || continue
+        n=$((n+1))
+        exp=$(printf '%s' "$rq" | sed -n 's/^.*=>[[:space:]]*//p' | sed 's/[[:space:]]*$//')
+        got=$(printf '%s\n' "$ans_lines" | sed -n "${n}p")
+        case "$exp:$got" in
+          예:예|아니오:아니오|답있음:예|답있음:아니오) ;;
+          *) why+=("${rk}: '$(printf '%s' "$rq" | sed 's/[[:space:]]*=>.*$//')' 에 '$exp' 여야 하는데 답만 읽은 쪽은 '${got:-없음}'") ;;
+        esac
+      done <<<"$qs"
     done
   fi
 
