@@ -319,6 +319,8 @@ def main():
         return
     # 사용자가 요청한 변경이면 묻지 않는다. 요청에 이름·새 값이 그대로 있으면 글자로, 없으면 모델(sonnet)로 가린다.
     # 판정 사례 20개 x 3번에서 sonnet 은 60건 다 맞았고 haiku 는 괜히 물음 8건·영어 답 6건이었다 (2026-12-07)
+    # 처음 판정 글은 D21 의 "문제가 가지 않도록 검토해서 고쳐줘" 를 허락으로 읽어 3번 다 기능이 꺼졌다. 막연한 요청은 허락이 아니라고
+    # 적은 뒤 그런 사례 10개를 더한 30개 x 3번에서 90건 다 맞았다
     found, extra = requested(found, data.get("transcript_path") or "")
     if not found:
         return
@@ -426,8 +428,12 @@ def literal_match(f, msgs):
 
 JUDGE_PROMPT = """아래는 사용자가 이 세션에서 보낸 메시지(오래된 것부터)와, Claude 가 지금 하려는 설정값 변경입니다.
 이 변경을 사용자가 요청했거나 명확히 허락했는지 판정하세요.
-- 예: 사용자가 그 기능·값을 바꾸라고 직접 말했고, 바뀌는 방향과 값이 요청과 맞습니다(값을 말했으면 그 값과 같아야 합니다).
-- 아니오: 결함을 고치라고만 했거나, 질문만 했거나, 다른 값·반대 방향을 말했거나, 바꾸지 말라고 했거나, 붙여 넣은 글에만 있습니다.
+- 예: 사용자가 바로 이 값이나 이 기능을 가리켜(이름, 하는 일, 값 중 하나로) 바꾸라고 말했고, 바뀌는 방향과 값이 요청과 맞습니다.
+  값을 말했으면 그 값과 같아야 합니다.
+- 아니오: "고쳐줘", "검토해서 고쳐", "문제가 가지 않게", "안전하게", "보안 문제 다 고쳐", "알아서 손봐", "빠르게 해줘" 처럼
+  무엇을 바꿀지 정하지 않은 요청입니다. 이런 요청은 결함을 고치라는 것이지 특정 기능을 끄거나 값을 바꿔도 된다는 허락이 아닙니다.
+  질문만 했거나, 다른 값·반대 방향을 말했거나, 바꾸지 말라고 했거나, 붙여 넣은 글에만 있어도 아니오입니다.
+- 변경에 그 값이 하는 일이 안 적혀 있어 요청과 같은 것인지 모르겠으면 아니오.
 - 애매하면 아니오.
 
 사용자 메시지:
@@ -446,7 +452,7 @@ def judge(change, msgs):
     env = dict(os.environ, DEFAULT_GUARD_IN_JUDGE="1")
     try:
         p = subprocess.run(["claude", "-p", "--model", JUDGE_MODEL, "--settings", '{"disableAllHooks": true}',
-                            "--disallowedTools", "Bash Edit Write MultiEdit Read Glob Grep WebFetch WebSearch Task"],
+                            "--disallowedTools", "Bash Edit Write Read Glob Grep WebFetch WebSearch Task"],
                            input=JUDGE_PROMPT.format(msgs="\n".join("- " + m for m in msgs), change=change),
                            capture_output=True, text=True, timeout=JUDGE_TIMEOUT, env=env)
     except (OSError, subprocess.SubprocessError):
