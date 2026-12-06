@@ -21,6 +21,7 @@
 #      undefined(처음 쓴 말·앞 턴의 번호) / concept(못 알아들음·그림) / contradiction(앞말과 다름) /
 #      wrong(사실·판단이 틀림, 전달 문제가 아님) / none
 #   3. 갈래별 건수와 비율, 프로젝트별 건수, 갈래마다 예를 낸다.
+#   같은 세션에서 같은 지시를 다시 보낸 건수도 낸다. 이것은 모델을 안 부르므로 --dry-run 에서도 나온다.
 #
 # 결과 폴더: pairs.json(뽑은 쌍), labels.json(분류), summary.txt(이 화면에 낸 것)
 #   대화 원문이 들어가므로 repo 에 두지 않는다. 기본 위치가 설정 폴더 아래인 이유다.
@@ -132,6 +133,29 @@ for i, p in enumerate(pairs):
 nsess = len({p["sess"] for p in pairs})
 shown_until = os.environ["RR_UNTIL"] or "지금"
 print(f"기간 {since} ~ {shown_until}, 세션 {nsess}개, 응답-다음 메시지 {len(pairs)}쌍")
+
+# 같은 지시를 다시 보낸 경우. 미뤄 둔 지시("끝나면 ~해")를 잊으면 사용자가 같은 말을 또 보낸다 (remind-guard 가 줄이려는 것).
+# 같은 세션에서 15메시지 안에 앞 120자가 70% 넘게 같은 메시지가 다시 오면 한 번으로 센다. 모델을 부르지 않는다.
+# 연결이 끊겨 같은 말을 다시 보낸 것도 섞이므로 예를 같이 낸다.
+import difflib
+SHORT = re.compile(r"^(?:ㄱ+|ㅇ+|ㅇㅋ|계속\s*(?:해|진행해?)?|진행해?|\d+|[a-c]|끝\s*\??|푸시해|ok|오키)$", re.I)
+by_sess = collections.defaultdict(list)
+for p in pairs:
+    by_sess[p["sess"]].append(p)
+repeats = []
+for xs in by_sess.values():
+    us = [re.sub(r"\s+", " ", x["u"]).strip() for x in xs]
+    for a, ua in enumerate(us):
+        if len(ua) < 8 or SHORT.match(ua) or ua.startswith("<pasted_content"):
+            continue
+        for b in range(a + 1, min(a + 16, len(us))):
+            if len(us[b]) >= 8 and difflib.SequenceMatcher(None, ua[:120], us[b][:120]).ratio() > 0.7:
+                repeats.append((xs[a], xs[b]))
+                break
+print(f"같은 지시를 다시 보낸 경우: {len(repeats)}건 (응답-다음 메시지 {len(pairs)}쌍 중)")
+for x, y in repeats[:5]:
+    xt, xu, yt, yu = x["ts"][5:], x["u"][:40], y["ts"][5:], y["u"][:40]
+    print(f"  {xt} \"{xu}\" -> {yt} \"{yu}\"")
 if dry or not pairs:
     sys.exit(0)
 
