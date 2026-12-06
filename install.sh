@@ -562,7 +562,7 @@ fi
 # 자동 업데이트(self-update.sh)가 남긴 확인 시각·알림 기록·못 낸 알림·잠금·로그는 어느 쪽이든 지운다.
 remove_state() {
   local f
-  for f in lastcheck notified pending lock broken fetchfail fetch.log install.log; do
+  for f in lastcheck notified pending lock broken fetchfail fetch.log install.log usage.json; do
     [ -e "$DEST/.jolla-skills.$f" ] || continue
     say "  제거   .jolla-skills.$f"; run rm -f "$DEST/.jolla-skills.$f"
   done
@@ -618,6 +618,12 @@ if [ "$UNINSTALL" -eq 1 ]; then
       if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 PreToolUse 훅 (default-guard)"
       elif hook_edit "$DEST/settings.json" remove PreToolUse default-guard.py; then say "  제거   settings.json 의 PreToolUse 훅 (default-guard)"
       else say "  건너뜀 settings.json 의 PreToolUse 훅 (default-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
+    fi
+    # 상태줄을 usage-tap.py 로 감싸 두었으면 링크를 지우기 전에 원래 설정으로 되돌린다. 안 그러면 상태줄이 빈다
+    if [ -f "$DEST/.jolla-skills.statusline-orig.json" ]; then
+      if [ "$DRY" -eq 1 ]; then say "  복원   settings.json 의 statusLine (usage-tap 감싸기 해제)"
+      elif [ -n "$PY" ] && CLAUDE_CONFIG_DIR="$DEST" "$PY" "$REPO/shared/scripts/usage-tap.py" --unwrap >/dev/null 2>&1; then say "  복원   settings.json 의 statusLine (usage-tap 감싸기 해제)"
+      else say "  건너뜀 settings.json 의 statusLine 복원. 원래 설정: $DEST/.jolla-skills.statusline-orig.json"; fi
     fi
     if grep -qxF "hook=UserPromptSubmit-remind" "$MANIFEST" 2>/dev/null; then
       if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 UserPromptSubmit 훅 (remind-guard)"

@@ -12,11 +12,19 @@
 #   계속 지킬 것: 하면서, 할 때마다, 앞으로, 항상, 매번, 병렬로, 바로바로 ...
 #   대상·방식을 정한 것: 브랜치, 기준으로, (폴더·repo)에서, 에 반영·푸시, 로 올려, A 말고 B 쪽에, ~방식으로 해 ...
 # 오래된 것부터 8개까지, 24시간 안의 것만 둔다. 같은 문장은 한 번만 적는다.
+# 같은 목록을 메시지마다 붙이면 긴 세션에서 맥락에 쌓이므로, 새 지시가 생긴 메시지와 그 뒤 네 메시지마다 한 번만 붙인다.
+#
+# 사용 한도: usage-tap.py 가 상태줄 입력에서 적어 둔 5시간·주간 한도 중 큰 쪽이 80% 를 넘었을 때만
+# 한도·초기화 시각과 이 PC 의 다른 Claude 세션(최근 30분에 기록이 바뀐 것, 마지막 요청 앞 40자)을 붙인다.
+# 80% 부터는 팀원·eval·병렬 작업을 줄이고 큰 작업 전에 묻게, 90% 부터는 새로 띄우지 말고 알리게 한다.
+# 오늘 한 세션이 eval 을 돌리다 5시간 한도에 걸려 측정이 끊겼다. 한도 파일이 없거나 15분보다 오래됐으면 붙이지 않는다.
 #
 # 입력: 훅 JSON (stdin). prompt, session_id 를 쓴다.
 # 출력: 모아 둔 지시가 있을 때만 hookSpecificOutput.additionalContext JSON 한 줄. Claude 에게만 가고 화면에는 안 뜬다.
 # 상태: $CLAUDE_CONFIG_DIR/remind/<session_id>.json (기본 ~/.claude/remind). 세션이 끝나도 남고, 24시간이 지난 항목은 다음 쓰기 때 빠진다.
+# 한도: $CLAUDE_CONFIG_DIR/.jolla-skills.usage.json (usage-tap.py 가 씀). 읽기만 한다.
 # 언제나 0 으로 끝난다. 이 훅이 깨져도 메시지를 막지 않는다.
+import glob
 import json
 import os
 import re
@@ -26,6 +34,12 @@ import time
 MAX_ITEMS = 8
 MAX_AGE = 24 * 3600
 MAX_LEN = 160
+SHOW_EVERY = 4        # 새 지시가 없으면 네 메시지에 한 번만 다시 보여 준다
+USAGE_WARN = 80       # 5시간·주간 한도 중 큰 쪽이 이만큼 넘으면 한도와 다른 세션을 알린다
+USAGE_STOP = 90
+USAGE_FRESH = 900     # 한도 파일이 15분보다 오래됐으면 안 믿는다
+OTHER_WINDOW = 1800
+TAIL = 256 << 10
 
 CUE = re.compile(
     r"끝나면|끝나고|끝내고|다\s*되면|되면\s*바로|마치면|마치고|하고\s*나서|하고\s*나면|한\s*다음|한\s*뒤|나중에|다음부터"
@@ -59,20 +73,103 @@ def orders(prompt):
 
 
 def load(path):
+    """상태 파일. {"items": [...], "since": 마지막으로 보여 준 뒤 지난 메시지 수}. 옛 판은 목록만 적었다."""
     try:
         with open(path, encoding="utf-8") as f:
-            items = json.load(f)
-        return [x for x in items if isinstance(x, dict) and isinstance(x.get("text"), str)]
+            st = json.load(f)
     except (OSError, ValueError):
-        return []
+        return [], 0
+    if isinstance(st, list):
+        st = {"items": st, "since": 0}
+    items = [x for x in st.get("items", []) if isinstance(x, dict) and isinstance(x.get("text"), str)]
+    return items, int(st.get("since", 0) or 0)
 
 
-def save(path, items):
+def save(path, items, since):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False)
+        json.dump({"items": items, "since": since}, f, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+def cfg_dir():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def when(v):
+    """초기화 시각. 숫자(epoch 초)면 월-일 시:분으로, 글이면 그대로."""
+    try:
+        return time.strftime("%m-%d %H:%M", time.localtime(float(v)))
+    except (TypeError, ValueError):
+        return str(v) if v else "?"
+
+
+def usage_note(sid):
+    """한도가 USAGE_WARN 을 넘었을 때만 한도와 다른 세션 목록을 낸다. 아니면 빈 글."""
+    try:
+        with open(os.path.join(cfg_dir(), ".jolla-skills.usage.json"), encoding="utf-8") as f:
+            u = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if time.time() - float(u.get("t", 0)) > USAGE_FRESH:
+        return ""
+    rl = u.get("rate_limits") or {}
+    parts, top = [], 0.0
+    for key, name in (("five_hour", "5시간"), ("seven_day", "주간")):
+        w = rl.get(key) or {}
+        pct = w.get("used_percentage")
+        if isinstance(pct, (int, float)):
+            top = max(top, float(pct))
+            parts.append(f"{name} {pct:.0f}% ({when(w.get('resets_at'))} 초기화)")
+    if top < USAGE_WARN:
+        return ""
+    if top >= USAGE_STOP:
+        what = ("90% 를 넘었습니다. 새 팀원·eval·병렬 작업을 띄우지 말고, 하던 일을 마무리할 수 있는 지점에서 멈춰 "
+                "남은 한도·초기화 시각·남은 일을 사용자에게 알리세요.")
+    else:
+        what = ("80% 를 넘었습니다. 팀원·eval·병렬 작업은 꼭 필요한 것만 돌리고, 측정 여러 회나 팀원 여럿처럼 큰 작업 전에는 "
+                "남은 한도와 초기화 시각을 알리고 물으세요.")
+    return f"[remind-guard] 사용 한도: {', '.join(parts)}. {what}" + other_sessions(sid)
+
+
+def other_sessions(sid):
+    """같은 한도를 나눠 쓰는 이 PC 의 다른 Claude 세션 (최근 30분에 기록이 바뀐 것)."""
+    now, rows = time.time(), []
+    for f in glob.glob(os.path.join(cfg_dir(), "projects", "*", "*.jsonl")):
+        if os.path.basename(f) == sid + ".jsonl":
+            continue
+        try:
+            age = now - os.path.getmtime(f)
+        except OSError:
+            continue
+        if age <= OTHER_WINDOW:
+            rows.append((age, os.path.basename(os.path.dirname(f)), last_prompt(f)))
+    if not rows:
+        return ""
+    rows.sort()
+    lines = [f"- {proj} ({age / 60:.0f}분 전 활동){': ' + ask if ask else ''}" for age, proj, ask in rows[:5]]
+    return " 같은 한도를 쓰는 다른 세션(최근 30분):\n" + "\n".join(lines)
+
+
+def last_prompt(path):
+    """기록 끝부분에서 마지막 사용자 요청 앞 40자. 그 세션이 무엇을 하는지 가늠하는 데만 쓴다."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for ln in reversed(lines):
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        c = (e.get("message") or {}).get("content") if e.get("type") == "user" and not e.get("isMeta") else None
+        if isinstance(c, str) and c.strip() and not c.startswith("<"):
+            return re.sub(r"\s+", " ", c.strip())[:40]
+    return ""
 
 
 def main():
@@ -88,27 +185,33 @@ def main():
         return
     path = state_path(sid)
     now = time.time()
-    items = [x for x in load(path) if now - float(x.get("t", 0)) < MAX_AGE]
+    items, since = load(path)
+    items = [x for x in items if now - float(x.get("t", 0)) < MAX_AGE]
     seen = {x["text"] for x in items}
     new = [o for o in orders(prompt) if o not in seen]
     if new:
-        items += [{"t": now, "text": o} for o in new]
-        items = items[-MAX_ITEMS:]
-        try:
-            save(path, items)
-        except OSError:
-            pass
-    if not items:
+        items = (items + [{"t": now, "text": o} for o in new])[-MAX_ITEMS:]
+    # 같은 목록을 메시지마다 붙이면 긴 세션에서 맥락에 쌓인다. 새 지시가 생겼을 때와 SHOW_EVERY 메시지에 한 번만 붙인다
+    show = bool(items) and (bool(new) or since + 1 >= SHOW_EVERY)
+    since = 0 if show else since + 1
+    try:
+        if items or new:
+            save(path, items, since)
+    except OSError:
+        pass
+    out = []
+    if show:
+        lines = [f"{k}) ({time.strftime('%m-%d %H:%M', time.localtime(float(x['t'])))}) {x['text']}" for k, x in enumerate(items, 1)]
+        out.append("[remind-guard] 이 세션에서 사용자가 미리 해 둔 지시 (오래된 것부터). 지금 하는 일에 걸리면 지키고, "
+                   "조건(끝나면 등)이 채워졌으면 묻지 말고 실행해 보고에 적습니다. 정해 준 브랜치·폴더에서 합니다. "
+                   "이미 끝냈거나 사용자가 바꾼 것은 새 말을 따릅니다. 이 목록을 사용자에게 옮겨 적지 마세요.\n" + "\n".join(lines))
+    note = usage_note(sid)
+    if note:
+        out.append(note)
+    if not out:
         return
-    lines = [f"{k}) ({time.strftime('%m-%d %H:%M', time.localtime(float(x['t'])))}) {x['text']}" for k, x in enumerate(items, 1)]
-    msg = (
-        "[remind-guard] 이 세션에서 사용자가 미리 해 둔 지시입니다 (오래된 것부터). "
-        "지금 하는 일에 걸리는 것이 있으면 그대로 지키세요. 조건(끝나면·하고 나서 등)이 채워졌으면 다시 묻지 말고 실행한 뒤 보고에 적습니다. "
-        "정해 준 브랜치·폴더·기준이 있으면 그곳에서 합니다. 이미 끝냈거나 사용자가 나중에 바꾸거나 취소한 것은 새 말을 따릅니다. "
-        "이 목록을 사용자에게 그대로 옮겨 적지는 마세요.\n" + "\n".join(lines)
-    )
     sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                                        "additionalContext": msg}}, ensure_ascii=False) + "\n")
+                                                        "additionalContext": "\n\n".join(out)}}, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

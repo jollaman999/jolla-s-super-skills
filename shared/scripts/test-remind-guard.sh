@@ -32,7 +32,7 @@ expect() { # <has|not> <설명> <찾을 말> <훅 입력>
 }
 count() { # <session_id>  상태 파일의 항목 수
   "$PY" -c 'import json,sys
-try: print(len(json.load(open(sys.argv[1]))))
+try: print(len(json.load(open(sys.argv[1]))["items"]))
 except Exception: print(0)' "$TMPD/remind/$1.json"
 }
 expect_count() { # <session_id> <기대 수> <설명>
@@ -42,8 +42,10 @@ expect_count() { # <session_id> <기대 수> <설명>
 
 echo "== 미뤄 둔 지시를 모아 다음 메시지에도 보여 줌"
 expect has "끝나면 지시를 받은 그 메시지"      "끝나면 새버전으로 띄워"  "$(mk s1 '팀원 셋으로 나눠서 고쳐줘. 끝나면 새버전으로 띄워')"
-expect has "상관없는 다음 메시지에도 보임"      "끝나면 새버전으로 띄워"  "$(mk s1 'README 오타도 봐줘')"
-expect has "계속해 에도 보임"                  "끝나면 새버전으로 띄워"  "$(mk s1 '계속해')"
+expect not "바로 다음 메시지에는 다시 안 붙임"   "끝나면 새버전으로 띄워"  "$(mk s1 'README 오타도 봐줘')"
+expect not "그다음도 안 붙임"                   "끝나면 새버전으로 띄워"  "$(mk s1 '계속해')"
+expect not "세 번째도 안 붙임"                  "끝나면 새버전으로 띄워"  "$(mk s1 '로그 봐줘')"
+expect has "네 메시지 뒤에 다시 붙임"            "끝나면 새버전으로 띄워"  "$(mk s1 '상태 봐줘')"
 expect_count s1 1 "끝나면 지시 하나만 모임"
 echo "== 계속 지킬 것·대상을 정한 것"
 expect has "하면서"                            "푸시하면서"             "$(mk s2 '커밋한건 계속 푸시하면서해')"
@@ -64,9 +66,33 @@ expect_count s1 1 "같은 지시를 다시 보내도 하나"
 echo "== 개수·나이 상한"
 for i in 1 2 3 4 5 6 7 8 9 10; do run "$(mk s4 "끝나면 작업 $i 해")" >/dev/null; done
 expect_count s4 8 "8개까지만 둠"
-expect not "가장 오래된 것은 빠짐"              "작업 1 해"              "$(mk s4 '상태 봐줘')"
+expect not "가장 오래된 것은 빠짐"              "작업 1 해"              "$(mk s4 '끝나면 작업 11 해')"
 "$PY" -c 'import json,sys; json.dump([{"t":0,"text":"끝나면 옛날 일 해"}],open(sys.argv[1],"w"))' "$TMPD/remind/s5.json"
 expect not "24시간 지난 항목은 안 보임"          "옛날 일"                "$(mk s5 '로그 봐줘')"
+echo "== 사용 한도는 80% 를 넘을 때만"
+usage() { # <5시간 %> <주간 %> [적은 시각 epoch]
+  "$PY" -c 'import json,sys,time
+t=float(sys.argv[3]) if len(sys.argv)>3 and sys.argv[3] else time.time()
+json.dump({"t":t,"rate_limits":{"five_hour":{"used_percentage":float(sys.argv[1]),"resets_at":1765000000},"seven_day":{"used_percentage":float(sys.argv[2]),"resets_at":1765500000}}},open(sys.argv[4],"w"))' "$1" "$2" "${3:-}" "$TMPD/.jolla-skills.usage.json"
+}
+mkdir -p "$TMPD/projects/-work-other-proj" "$TMPD/projects/-work-me"
+"$PY" -c 'import json,sys; print(json.dumps({"type":"user","message":{"content":"빌드 돌려서 배포해줘"}},ensure_ascii=False))' > "$TMPD/projects/-work-other-proj/o1.jsonl"
+"$PY" -c 'import json,sys; print(json.dumps({"type":"user","message":{"content":"내 세션 요청"}},ensure_ascii=False))' > "$TMPD/projects/-work-me/s6.jsonl"
+usage 50 30
+expect not "50% 면 안 알림"                     "사용 한도"              "$(mk s6 '로그 봐줘')"
+usage 85 30
+expect has "85% 면 알림"                        "5시간 85%"              "$(mk s6 '로그 봐줘')"
+expect has "80% 단계 안내"                      "80% 를 넘었습니다"       "$(mk s6 '로그 봐줘')"
+expect has "다른 세션과 그 마지막 요청"          "-work-other-proj"       "$(mk s6 '로그 봐줘')"
+expect has "다른 세션의 마지막 요청"             "빌드 돌려서 배포해줘"    "$(mk s6 '로그 봐줘')"
+expect not "내 세션은 다른 세션 목록에 없음"      "내 세션 요청"           "$(mk s6 '로그 봐줘')"
+usage 40 93
+expect has "주간이 90% 를 넘으면 멈춤 안내"       "90% 를 넘었습니다"       "$(mk s6 '로그 봐줘')"
+usage 95 30 1000
+expect not "오래된 한도 파일은 안 믿음"           "사용 한도"              "$(mk s6 '로그 봐줘')"
+rm -f "$TMPD/.jolla-skills.usage.json"
+expect not "한도 파일이 없으면 안 알림"           "사용 한도"              "$(mk s6 '로그 봐줘')"
+
 echo "== 깨지지 않음"
 expect not "빈 입력"                           "[remind-guard]"         ""
 expect not "JSON 이 아님"                      "[remind-guard]"         "not json"
