@@ -9,7 +9,7 @@
 # 보는 곳:
 #   - Edit·MultiEdit: old_string 과 new_string 을 비교한다
 #   - Write: 지금 파일 내용과 쓸 내용을 비교한다. 새 파일이면 보지 않는다
-#   - Bash 의 git commit: git diff HEAD 를 본다. heredoc(cat > f <<EOF)·sed -i·python 으로 고친 것은 여기서 잡힌다
+#   - Bash 의 git commit: 커밋될 변경만 본다 (commit -a·add -A 면 워킹트리 전부, 아니면 스테이징된 파일과 같은 명령의 git add 에 적은 파일). heredoc(cat > f <<EOF)·sed -i·python 으로 고친 것은 여기서 잡힌다
 #     D21 실패 6회 중 4회가 Edit 가 아니라 Bash 로 파일을 다시 썼다
 # 기본값·스위치로 보는 줄 (지운 줄과 넣은 줄의 짝):
 #   - 같은 이름의 key = 값 / key: 값 에서 값이 바뀜. 이름이 기본값·켜고 끄기·속도·시간·한도·주소 계열이거나,
@@ -42,7 +42,12 @@ SENSITIVE = re.compile(
     r"threshold|retr|concurren|worker|ttl|delay|budget|quota|allow|deny|block|skip|exclude|include|target|probe",
     re.I,
 )
-CONFIG_FILE = re.compile(r"(?:^|[/_.-])(?:config|conf|settings|defaults?|const(?:ants)?|options)(?:[._-]|$)", re.I)
+# 설정 파일 이름. 설정 낱말 뒤에는 확장자나 환경 이름(config_prod.py, config.example.json)만 온다.
+# "default-guard.py" 처럼 낱말 뒤에 다른 이름이 이어지면 설정 파일이 아니다 (이 훅 자신을 고친 커밋을 설정 변경으로 막았다)
+CONFIG_FILE = re.compile(
+    r"(?:^|[/_.-])(?:config|conf|settings|defaults?|const(?:ants)?|options)"
+    r"(?:[_-](?:local|dev|develop|prod|production|stage|staging|test|example|sample|base|common|default))?"
+    r"(?:\.[A-Za-z0-9]+)*$", re.I)
 BOOL = re.compile(r"^(?:true|false|on|off|yes|no|enabled|disabled)$", re.I)
 # key = value / "key": value / key: value. key 는 영문 식별자로 시작해야 한다 (마크다운 목록 "- 설명: ..." 을 빼려고)
 KV = re.compile(r"""^\s*(?:(?:const|var|let|export|final|static|public|private)\s+)*["']?([A-Za-z_][\w.-]*)["']?\s*(?::\s*[A-Za-z_][\w\[\], .]*)?\s*(?:=|:)(?!=)\s*(.+?)\s*$""")
@@ -184,6 +189,43 @@ def from_edit(name, inp):
     return out
 
 
+def commit_scope(cmd):
+    """(워킹트리 전부인지, git add 에 적은 경로들). 명령을 못 읽으면 전부로 본다."""
+    try:
+        toks = shlex.split(cmd, comments=False, posix=True)
+    except ValueError:
+        return True, []
+    whole, paths, i = False, [], 0
+    while i < len(toks):
+        if toks[i] != "git":
+            i += 1
+            continue
+        j = i + 1
+        while j + 1 < len(toks) and toks[j] in ("-C", "-c"):
+            j += 2
+        sub = toks[j] if j < len(toks) else ""
+        k = j + 1
+        args = []
+        while k < len(toks) and toks[k] not in ("&&", "||", ";", "|", "git"):
+            if toks[k].endswith(";"):          # "b.py;" 처럼 붙은 구분자: 이름은 넣고 여기서 끊는다
+                if toks[k][:-1]:
+                    args.append(toks[k][:-1])
+                k += 1
+                break
+            args.append(toks[k])
+            k += 1
+        if sub == "add":
+            if any(a in ("-A", "--all", ".", "-u", "--update", ":/") for a in args):
+                whole = True
+            paths += [a for a in args if not a.startswith("-")]
+        elif sub == "commit":
+            # -a, -am, -qam, --all. --amend 같은 긴 옵션은 a 가 들어 있어도 뺀다
+            if any(a == "--all" or re.match(r"^-[A-Za-z]*a[A-Za-z]*$", a) for a in args):
+                whole = True
+        i = k
+    return whole, paths
+
+
 def from_commit(cmd, cwd):
     m = COMMIT.search(cmd)
     if not m:
@@ -194,9 +236,19 @@ def from_commit(cmd, cwd):
             repo = os.path.join(repo, shlex.split(opt)[0])
     except ValueError:
         pass
+    # 실제로 커밋될 것만 본다. 이 훅은 명령이 돌기 전에 불리므로 같은 명령 안의 git add 는 아직 안 돌았다.
+    #   commit -a·add -A/./-u 면 워킹트리 전부, 아니면 이미 스테이징된 파일과 같은 명령의 git add 에 적은 파일만.
+    # 예전에는 늘 워킹트리 전부(git diff HEAD)를 봐서, 커밋에 안 넣는 파일의 변경으로 커밋을 막았다
+    def git(*a):
+        return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, timeout=4).stdout
     try:
-        diff = subprocess.run(["git", "-C", repo, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"],
-                              capture_output=True, text=True, timeout=4).stdout
+        whole, paths = commit_scope(cmd)
+        base = ["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"]
+        if whole:
+            diff = git(*base)
+        else:
+            files = sorted((set(git("diff", "--cached", "--name-only").split("\n")) | set(paths)) - {""})
+            diff = git(*base, "--", *files) if files else ""
     except (OSError, subprocess.SubprocessError):
         return []
     out, path, removed, added = [], "", [], []

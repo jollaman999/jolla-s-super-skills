@@ -114,6 +114,24 @@ check ask  "기록을 못 읽으면 바로 확인 창"            "$(edit_tr app
 check ask  "argparse help 를 뜻으로 붙임"             "$(edit app/main.py '    ap.add_argument("--no-harvest", action="store_true", help="교차 서브넷 수집 끄기")' '    ap.add_argument("--harvest", action="store_true", help="교차 서브넷 수집 켜기")')" "교차 서브넷 수집 끄기"
 rm -f "${TR:?}"
 
+echo "== 커밋될 파일만 봄"
+git -C "$R" add -A && git -C "$R" -c user.email=t@t -c user.name=t commit -qm wip
+cat > "$R/app/config.py" <<'PY'
+DEFAULTS = {
+    "harvest": False,
+    "send_rate": 20000,
+}
+PY
+printf 'NOTE = 2\n' > "$R/app/other.py"
+expect pass "커밋 안 할 설정 변경은 무시 (git add 다른 파일)" "$(bash_in "$R" 'git add app/other.py && git commit -qm "feat: other"')"
+expect pass "세미콜론으로 이어도 같음"                       "$(bash_in "$R" 'git add app/other.py; git commit -qm x')"
+expect ask  "commit -am 이면 워킹트리 전부"                  "$(bash_in "$R" 'git commit -qam x')"
+expect ask  "git add 에 그 설정 파일을 적음"                  "$(bash_in "$R" 'git add app/other.py app/config.py; git commit -qm x')"
+git -C "$R" add app/config.py
+expect ask  "이미 스테이징된 설정 변경"                       "$(bash_in "$R" 'git commit -qm x')"
+git -C "$R" reset -q
+expect pass "이름에 default- 가 든 코드 파일은 설정 파일이 아님" "$(edit tools/default-guard.py '        "permissionDecision": "ask",' '        "permissionDecision": "deny",')"
+
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
 expect pass "JSON 이 아님" "not json"
