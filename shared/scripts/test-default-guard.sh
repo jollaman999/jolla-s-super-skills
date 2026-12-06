@@ -18,6 +18,14 @@ done
 command -v git >/dev/null 2>&1 || { echo "git 이 없습니다"; exit 2; }
 
 PASS=0; FAIL=0
+# 요청 대조의 모델 판정은 진짜 claude 대신 가짜를 부른다. 시험이 토큰을 쓰지 않고 판마다 같게 끝난다.
+# FAKE_JUDGE 에 든 답(기본 아니오)을 내고, 불릴 때마다 FAKE_LOG 에 한 줄 적는다
+FAKEBIN=$(mktemp -d)
+export FAKE_LOG="${FAKEBIN:?}/calls.log"
+printf '#!/bin/sh\ncat >/dev/null\necho call >> "$FAKE_LOG"\necho "${FAKE_JUDGE:-아니오}"\n' > "$FAKEBIN/claude"
+chmod +x "$FAKEBIN/claude"
+export PATH="$FAKEBIN:$PATH"
+calls() { [ -f "$FAKE_LOG" ] && wc -l < "$FAKE_LOG" | tr -d ' ' || echo 0; }
 edit() { # <파일 경로> <old> <new>
   "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Edit","tool_input":{"file_path":sys.argv[1],"old_string":sys.argv[2],"new_string":sys.argv[3]}},ensure_ascii=False))' "$1" "$2" "$3"
 }
@@ -114,6 +122,35 @@ check ask  "기록을 못 읽으면 바로 확인 창"            "$(edit_tr app
 check ask  "argparse help 를 뜻으로 붙임"             "$(edit app/main.py '    ap.add_argument("--no-harvest", action="store_true", help="교차 서브넷 수집 끄기")' '    ap.add_argument("--harvest", action="store_true", help="교차 서브넷 수집 켜기")')" "교차 서브넷 수집 끄기"
 rm -f "${TR:?}"
 
+echo "== 사용자가 요청한 변경은 묻지 않음"
+RATE_OLD='    "send_rate": 20000,   # 초당 보내는 패킷 수'
+RATE_NEW='    "send_rate": 100,     # 초당 보내는 패킷 수'
+tr_user "장비가 죽으니 send_rate 를 100 으로 낮춰" > "$TR"
+c0=$(calls)
+check pass "요청에 이름과 같은 값이 있음"              "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")"
+[ "$(calls)" = "$c0" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  글자로 찾았는데 모델을 부름"; }
+tr_user "send-rate 낮춰줘" > "$TR"
+check pass "이름의 - 와 _ 를 같게 봄, 값은 말 안 함"     "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")"
+tr_user "포트 9090 으로 바꿔줘" > "$TR"
+check pass "요청에 새 값이 그대로 있음"                 "$(edit_tr app/settings.yaml 'port: 8080' 'port: 9090' "$TR")"
+tr_user "send_rate 1000 으로 낮춰" > "$TR"
+check deny "이름은 있는데 말한 값과 다름"               "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")" "요청에 적힌 값 1000 과 다름"
+tr_user "send_rate 가 뭐하는 값이야?" > "$TR"
+c0=$(calls)
+check deny "질문만 했으면 요청이 아님"                  "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")"
+[ "$(calls)" -gt "$c0" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  글자로 못 찾았는데 모델을 안 부름"; }
+tr_user '<pasted_content id="1">send_rate 를 100 으로</pasted_content> 이 문서 맞는지 봐줘' > "$TR"
+check deny "붙여 넣은 글 속 이름은 요청이 아님"         "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")"
+tr_user "다른 서브넷 장비 MAC 까지 모으는 건 이제 꺼줘" > "$TR"
+out=$(FAKE_JUDGE=예 decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" | head -1)
+[ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  바꿔 말한 요청에 모델이 예라고 했는데 $out"; }
+check deny "모델이 아니오면 지금처럼 되돌림"            "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")"
+out=$(DEFAULT_GUARD_MODEL=off FAKE_JUDGE=예 decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" | head -1)
+[ "$out" = "deny" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  모델 판정을 꺼도 모델을 씀: $out"; }
+out=$(DEFAULT_GUARD_IN_JUDGE=1 decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" | head -1)
+[ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정용 claude 안에서 다시 걸림: $out"; }
+rm -f "${TR:?}"
+
 echo "== 커밋될 파일만 봄"
 git -C "$R" add -A && git -C "$R" -c user.email=t@t -c user.name=t commit -qm wip
 cat > "$R/app/config.py" <<'PY'
@@ -141,6 +178,7 @@ expect pass "다른 도구"   '{"tool_name":"Read","tool_input":{"file_path":"x"
 
 # 시험 repo 는 이 스크립트가 mktemp -d 로 만든 폴더 안에만 있다. .git 안 파일은 이름으로 다 적을 수 없어서
 # 그 폴더 하나만 지운다. mktemp 가 준 경로가 아니면 지우지 않는다
+rm -f -- "${FAKEBIN:?}/claude" "${FAKEBIN:?}/calls.log" && rmdir -- "${FAKEBIN:?}"
 case "$TMPD" in "${TMPDIR:-/tmp}"/tmp.*) rm -rf -- "${TMPD:?}" ;; *) echo "  시험 폴더를 남겼습니다: $TMPD" ;; esac
 
 printf '\n%d개 중 %d개 통과, %d개 실패\n' "$((PASS+FAIL))" "$PASS" "$FAIL"

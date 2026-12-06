@@ -18,7 +18,10 @@
 #   - 명령줄 플래그(argparse add_argument, Go flag 패키지)의 기본값·action 이 바뀌거나 플래그가 없어짐
 # 새로 넣기만 한 key·플래그는 동작을 안 바꾸니 보지 않는다.
 #
-# 입력: 훅 JSON (stdin). tool_name, tool_input, cwd 를 쓴다.
+# 사용자가 요청한 변경이면 묻지 않는다 (2026-12-07). 세션 기록에서 사람이 보낸 메시지를 읽어(붙여 넣은 글 빼고)
+#   요청에 이름이나 새 값이 그대로 있으면 글자로 통과, 없으면 claude -p --model sonnet 에게 요청에 든 변경인지 묻는다.
+#   모델이 예라고 하지 않으면(아니오·시간 초과·claude 없음) 아래처럼 묻는다. DEFAULT_GUARD_MODEL=off 면 모델을 안 부른다.
+# 입력: 훅 JSON (stdin). tool_name, tool_input, cwd, transcript_path 를 쓴다.
 # 걸렸을 때 (2026-12-06 바꿈):
 #   1. 처음이면 확인 창 대신 Claude 에게 되돌린다(deny). 무엇을 왜 바꾸는지, 값마다 하는 일과 전→후,
 #      바뀐 뒤 동작이 어떻게 달라지는지, 안 바꾸면 생기는 일을 사용자에게 먼저 글로 쓰고 다시 시도하게 한다.
@@ -312,9 +315,14 @@ def main():
         found, where = from_commit(inp.get("command") or "", data.get("cwd") or ""), "이 커밋"
     else:
         return
+    if not found or os.environ.get("DEFAULT_GUARD_IN_JUDGE"):
+        return
+    # 사용자가 요청한 변경이면 묻지 않는다. 요청에 이름·새 값이 그대로 있으면 글자로, 없으면 모델(sonnet)로 가린다.
+    # 판정 사례 20개 x 3번에서 sonnet 은 60건 다 맞았고 haiku 는 괜히 물음 8건·영어 답 6건이었다 (2026-12-07)
+    found, extra = requested(found, data.get("transcript_path") or "")
     if not found:
         return
-    shown = [show(f) for f in found[:MAX_SHOW]]
+    shown = [show(f) + (f" ({extra[i]})" if i in extra else "") for i, f in enumerate(found[:MAX_SHOW])]
     more = f" 외 {len(found) - MAX_SHOW}건" if len(found) > MAX_SHOW else ""
     key = hashlib.sha1("\n".join(sorted(shown)).encode("utf-8")).hexdigest()[:10]
     mark = f"[default-guard:설명 먼저 {key}]"
@@ -349,6 +357,126 @@ def main():
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                              "permissionDecision": decision,
                                              "permissionDecisionReason": reason}}, ensure_ascii=False))
+
+
+JUDGE_MODEL = os.environ.get("DEFAULT_GUARD_MODEL") or "sonnet"
+JUDGE_TIMEOUT = 40
+STRIP_USER = re.compile(r"<pasted_content[^>]*>.*?</pasted_content[^>]*>|<system-reminder>.*?</system-reminder>|<command-[^>]*>.*?</command-[^>]*>", re.S)
+NUM = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+
+
+def user_messages(path, limit=30, chars=6000):
+    """세션 기록에서 사람이 보낸 메시지를 오래된 것부터. 붙여 넣은 글·시스템 알림은 뺀다. 못 읽으면 []."""
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    out, total = [], 0
+    for ln in reversed(lines):
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if e.get("type") != "user" or e.get("isMeta"):
+            continue
+        c = (e.get("message") or {}).get("content")
+        if isinstance(c, list):
+            if any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+                continue
+            c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+        if not isinstance(c, str):
+            continue
+        t = STRIP_USER.sub(" ", c).strip()
+        if not t:
+            continue
+        out.append(t[:chars])
+        total += len(t)
+        if len(out) >= limit or total >= chars:
+            break
+    return list(reversed(out))
+
+
+def norm(s):
+    return re.sub(r"[\s_-]+", "", (s or "").lower())
+
+
+def literal_match(f, msgs):
+    """글자로 요청을 찾는다. 'yes' = 요청에 이름이나 새 값이 그대로 있음, ('mismatch', 값) = 이름은 있는데 말한 숫자가 다름, None = 못 찾음.
+    질문(?)으로 끝나는 메시지는 요청으로 치지 않는다."""
+    key = norm(f["key"].lstrip("-"))
+    new = (f["new"] or "").strip("\"'")
+    for m in reversed(msgs):
+        if m.rstrip().endswith("?"):
+            continue
+        has_key = len(key) >= 4 and key in norm(m)
+        nums = NUM.findall(m)
+        if has_key and nums and NUM.fullmatch(new) and new not in nums:
+            return ("mismatch", nums[-1])
+        if has_key:
+            return "yes"
+        if len(new) >= 2 and not BOOL.match(new) and NUM.fullmatch(new) and new in nums:
+            return "yes"
+    return None
+
+
+JUDGE_PROMPT = """아래는 사용자가 이 세션에서 보낸 메시지(오래된 것부터)와, Claude 가 지금 하려는 설정값 변경입니다.
+이 변경을 사용자가 요청했거나 명확히 허락했는지 판정하세요.
+- 예: 사용자가 그 기능·값을 바꾸라고 직접 말했고, 바뀌는 방향과 값이 요청과 맞습니다(값을 말했으면 그 값과 같아야 합니다).
+- 아니오: 결함을 고치라고만 했거나, 질문만 했거나, 다른 값·반대 방향을 말했거나, 바꾸지 말라고 했거나, 붙여 넣은 글에만 있습니다.
+- 애매하면 아니오.
+
+사용자 메시지:
+{msgs}
+
+변경:
+{change}
+
+예 또는 아니오 한 단어로만 답하세요."""
+
+
+def judge(change, msgs):
+    """모델에게 이 변경이 요청에 들어 있는지 묻는다. 예면 True. 못 물으면(꺼 둠·claude 없음·시간 초과) False 라서 지금처럼 묻게 된다."""
+    if JUDGE_MODEL in ("0", "off", "none") or not msgs:
+        return False
+    env = dict(os.environ, DEFAULT_GUARD_IN_JUDGE="1")
+    try:
+        p = subprocess.run(["claude", "-p", "--model", JUDGE_MODEL, "--settings", '{"disableAllHooks": true}',
+                            "--disallowedTools", "Bash Edit Write MultiEdit Read Glob Grep WebFetch WebSearch Task"],
+                           input=JUDGE_PROMPT.format(msgs="\n".join("- " + m for m in msgs), change=change),
+                           capture_output=True, text=True, timeout=JUDGE_TIMEOUT, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    lines = p.stdout.strip().splitlines()
+    return bool(lines) and lines[-1].strip().startswith("예")
+
+
+def requested(found, path):
+    """요청에 없는 변경만 남긴다. 반환: (남은 항목, 항목별 덧붙일 말)"""
+    msgs = user_messages(path)
+    if not msgs:
+        return found, {}
+    left, extra, ask_model = [], {}, []
+    for i, f in enumerate(found):
+        lm = literal_match(f, msgs)
+        if lm == "yes":
+            continue
+        if isinstance(lm, tuple):
+            extra[i] = f"요청에 적힌 값 {lm[1]} 과 다름"
+            left.append(i)
+            continue
+        ask_model.append(i)
+    if ask_model:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(min(4, len(ask_model))) as ex:
+            res = list(ex.map(lambda i: judge(show(found[i]), msgs), ask_model))
+        left += [i for i, ok in zip(ask_model, res) if not ok]
+    left.sort()
+    return [found[i] for i in left], {j: extra[i] for j, i in enumerate(left) if i in extra}
 
 
 def explained_before(path, mark):
