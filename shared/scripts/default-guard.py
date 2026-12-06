@@ -20,6 +20,7 @@
 #
 # 사용자가 요청한 변경이면 묻지 않는다 (2026-12-07). 세션 기록에서 사람이 보낸 메시지를 읽어(붙여 넣은 글 빼고)
 #   요청에 이름이나 새 값이 그대로 있으면 글자로 통과, 없으면 claude -p --model sonnet 에게 요청에 든 변경인지 묻는다.
+#   그 메시지에 "건드리지 마", "그대로 두고" 같은 말이 있으면 글자로 통과시키지 않고 모델에게 넘긴다.
 #   모델이 예라고 하지 않으면(아니오·시간 초과·claude 없음) 아래처럼 묻는다. DEFAULT_GUARD_MODEL=off 면 모델을 안 부른다.
 # 입력: 훅 JSON (stdin). tool_name, tool_input, cwd, transcript_path 를 쓴다.
 # 걸렸을 때 (2026-12-06 바꿈):
@@ -365,6 +366,8 @@ JUDGE_MODEL = os.environ.get("DEFAULT_GUARD_MODEL") or "sonnet"
 JUDGE_TIMEOUT = 40
 STRIP_USER = re.compile(r"<pasted_content[^>]*>.*?</pasted_content[^>]*>|<system-reminder>.*?</system-reminder>|<command-[^>]*>.*?</command-[^>]*>", re.S)
 NUM = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+# 바꾸지 말라는 말. 이런 말이 든 메시지는 이름이 있어도 글자로 통과시키지 않고 모델에게 넘긴다
+NEG = re.compile(r"지\s*마|지\s*말|말고|그대로|두고|건드리|손대|빼고|제외|안\s*돼|않")
 
 
 def user_messages(path, limit=30, chars=6000):
@@ -409,7 +412,7 @@ def norm(s):
 
 def literal_match(f, msgs):
     """글자로 요청을 찾는다. 'yes' = 요청에 이름이나 새 값이 그대로 있음, ('mismatch', 값) = 이름은 있는데 말한 숫자가 다름, None = 못 찾음.
-    질문(?)으로 끝나는 메시지는 요청으로 치지 않는다."""
+    질문(?)으로 끝나는 메시지는 요청으로 치지 않는다. 바꾸지 말라는 말(NEG)이 든 메시지에서 이름·값이 나오면 None 으로 모델에게 넘긴다."""
     key = norm(f["key"].lstrip("-"))
     new = (f["new"] or "").strip("\"'")
     for m in reversed(msgs):
@@ -417,11 +420,14 @@ def literal_match(f, msgs):
             continue
         has_key = len(key) >= 4 and key in norm(m)
         nums = NUM.findall(m)
+        has_new = len(new) >= 2 and not BOOL.match(new) and NUM.fullmatch(new) and new in nums
+        if (has_key or has_new) and NEG.search(m):
+            return None
         if has_key and nums and NUM.fullmatch(new) and new not in nums:
             return ("mismatch", nums[-1])
         if has_key:
             return "yes"
-        if len(new) >= 2 and not BOOL.match(new) and NUM.fullmatch(new) and new in nums:
+        if has_new:
             return "yes"
     return None
 
