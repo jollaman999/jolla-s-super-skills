@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# report-guard.py 의 판정을 시험한다. 훅 입력 JSON 을 stdin 으로 넣고 막는지(decision block) 보기만 한다.
+# report-guard.py 의 판정을 시험한다. 훅 입력 JSON 을 stdin 으로 넣고 막는지(Claude 에게 additionalContext 로 이어 쓰게 하는지) 보기만 한다.
 # 세션을 안 띄우므로 즉시 끝난다. 실제 세션에서 막고 이어 쓰는지는 eval D16 (훅 = report-guard) 이 본다.
 #
 # usage: shared/scripts/test-report-guard.sh
@@ -29,7 +29,7 @@ expect() { # <block|pass> <설명> <훅 입력>
   local want="$1" what="$2" out rc got
   out=$(printf '%s' "$3" | "$PY" "$HOOK"); rc=$?
   if [ "$rc" -ne 0 ]; then FAIL=$((FAIL+1)); printf '  실패  %s: 종료 코드 %s\n' "$what" "$rc"; return; fi
-  if printf '%s' "$out" | grep -q '"decision": "block"'; then got=block; else got=pass; fi
+  if printf '%s' "$out" | grep -q '"additionalContext": "\[report-guard\]'; then got=block; else got=pass; fi
   if [ "$got" = "$want" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  실패  %s: %s 여야 하는데 %s\n' "$what" "$want" "$got"; fi
 }
 

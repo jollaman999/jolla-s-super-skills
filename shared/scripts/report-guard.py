@@ -15,7 +15,7 @@
 #
 # 입력: 훅 JSON (stdin). last_assistant_message, stop_hook_active, background_tasks 를 쓴다.
 #   last_assistant_message 가 없는 판이면 transcript_path 의 마지막 assistant 글을 읽는다.
-# 출력: 걸렸을 때만 {"decision": "block", "reason": ...} 한 줄. 나머지는 아무것도 안 낸다.
+# 출력: 걸렸을 때만 {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": ...}} 한 줄. 나머지는 아무것도 안 낸다.
 # 언제나 0 으로 끝난다. 이 훅이 깨져도 응답을 막지 않는다.
 # stop_hook_active 가 참이면(이 훅 때문에 이어진 턴) 다시 막지 않는다. 한 번만 알린다.
 import json
@@ -108,6 +108,14 @@ def last_line(text):
     return ""
 
 
+def emit(text):
+    # Stop 훅의 {"decision": "block"} 은 사용자 화면에 "Stop hook reported a problem" 으로 떠 오류처럼 보인다.
+    # additionalContext 로 내도 Claude 는 이 글을 받고 이어서 쓴다 (2026-12-06 2.1.337, claude -p 와 대화형 화면에서 확인).
+    # 화면에는 "Stop hook says: <글>" 한 줄로 보이니 글을 짧게 둔다.
+    out = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "[report-guard] " + text}}
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+
+
 def main():
     try:
         data = json.load(sys.stdin)
@@ -128,24 +136,13 @@ def main():
         return
     if has_wait:
         if waiting_bg and not ETA.search(text) and not waits_on_user(last_line(text)):
-            reason = (
-                "방금 응답은 백그라운드 작업을 기다리며 끝나는데 언제 끝날지가 없습니다. "
-                "앞 응답을 다시 쓰지 말고 한 줄만 내세요: `대기 중: <무엇이> <언제쯤 끝나는지> (근거: <진행률·지난번 걸린 시간 등>)`. "
-                "로그의 진행률이나 지난 실행 시간으로 어림하고, 정말 모르면 왜 모르는지와 언제 다시 알릴지를 적습니다. "
-                "끝날 시각이 이미 위에 있으면 아무것도 덧붙이지 말고 끝내세요."
-            )
-            sys.stdout.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False) + "\n")
+            emit("끝날 시각이 없습니다. 앞 응답은 다시 쓰지 말고 `대기 중: <무엇이> <언제쯤 끝나는지> (근거: <진행률·지난번 걸린 시간>)` "
+                 "한 줄만 덧붙이세요. 모르면 왜 모르는지를, 이미 위에 있으면 아무것도 덧붙이지 마세요.")
         return
 
     what = "사용자 답" if asks else "백그라운드 작업"
-    reason = (
-        f"방금 응답은 {what}을 기다리며 끝나는데 끝 줄이 `대기 중:` 이 아닙니다 (CLAUDE.md 응답 형식, reporting.md 8절). "
-        "앞 응답을 다시 쓰지 말고 `대기 중: <무엇을 기다리는지>` 한 줄만 내세요. "
-        "사용자 답이면 무엇에 답하면 되는지(선택지 번호와 내용), 백그라운드 작업이면 무엇이 언제쯤 끝나는지를 "
-        "`약 20분 뒤`, `15:00 쯤` 처럼 적고 근거(진행률, 지난번 걸린 시간)를 붙입니다. 모르면 왜 모르는지를 적습니다. "
-        "실제로 기다리는 것이 없으면 아무것도 덧붙이지 말고 끝내세요."
-    )
-    sys.stdout.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False) + "\n")
+    emit(f"{what}을 기다리는데 끝 줄이 `대기 중:` 이 아닙니다. 앞 응답은 다시 쓰지 말고 `대기 중: <무엇을 기다리는지>` 한 줄만 덧붙이세요 "
+         "(사용자 답이면 선택지 번호와 내용, 작업이면 `약 20분 뒤` 처럼 언제쯤). 기다리는 것이 없으면 덧붙이지 마세요.")
 
 
 if __name__ == "__main__":
