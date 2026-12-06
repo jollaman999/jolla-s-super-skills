@@ -108,6 +108,15 @@ def last_line(text):
     return ""
 
 
+CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.S)
+
+
+def strip_code(text):
+    """코드 블록과 인라인 코드를 뺀다. 화면 캡처·로그를 인용한 속의 "바꿀까요?" 를 묻는 말로 읽어
+    걸린 일이 있었다 (2026-12-06)."""
+    return CODE.sub(" ", text)
+
+
 def emit(text):
     # Stop 훅의 {"decision": "block"} 은 사용자 화면에 "Stop hook reported a problem" 으로 떠 오류처럼 보인다.
     # additionalContext 로 내도 Claude 는 이 글을 받고 이어서 쓴다 (2026-12-06 2.1.337, claude -p 와 대화형 화면에서 확인).
@@ -129,7 +138,7 @@ def main():
     if not text.strip():
         return
     has_wait = bool(WAIT_LINE.match(last_line(text)))
-    asks = bool(ASK.search(text[-TAIL_CHARS:]))
+    asks = bool(ASK.search(strip_code(text)[-TAIL_CHARS:]))
     bg = data.get("background_tasks")
     waiting_bg = isinstance(bg, list) and len(bg) > 0
     if not (asks or waiting_bg):
