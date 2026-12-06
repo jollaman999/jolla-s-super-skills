@@ -19,9 +19,17 @@
 # 새로 넣기만 한 key·플래그는 동작을 안 바꾸니 보지 않는다.
 #
 # 입력: 훅 JSON (stdin). tool_name, tool_input, cwd 를 쓴다.
-# 출력: 물을 때만 permissionDecision=ask 를 담은 JSON 한 줄. 나머지는 아무것도 안 낸다.
+# 걸렸을 때 (2026-12-06 바꿈):
+#   1. 처음이면 확인 창 대신 Claude 에게 되돌린다(deny). 무엇을 왜 바꾸는지, 값마다 하는 일과 전→후,
+#      바뀐 뒤 동작이 어떻게 달라지는지, 안 바꾸면 생기는 일을 사용자에게 먼저 글로 쓰고 다시 시도하게 한다.
+#      확인 창만 띄우면 창에 Claude 에게 쓴 지시문과 "key old -> new" 만 보여 사용자가 무엇을 하려는지 알 수 없었다.
+#   2. 같은 차례(마지막 사용자 메시지 뒤)에 같은 변경을 되돌린 기록이 있으면 확인 창을 띄운다(ask).
+#      창의 글은 사용자에게 쓴다: 값마다 그 줄의 주석이나 help= 를 뜻으로 붙이고, 참/거짓은 켜짐·꺼짐으로 풀어 쓴다.
+#   세션 기록(transcript_path)을 못 읽으면 1 을 건너뛰고 바로 확인 창을 띄운다. 같은 수정을 끝없이 되돌리지 않기 위해서다.
+# 출력: 걸렸을 때만 permissionDecision(deny 또는 ask)을 담은 JSON 한 줄. 나머지는 아무것도 안 낸다.
 # 언제나 0 으로 끝난다. 이 훅이 깨지면 묻지 않고 통과시킨다.
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -43,10 +51,17 @@ GO_FLAG = re.compile(r"""(?:\bflag|\bfs|\bflags|\bFlags\(\))\.(?:Bool|Int|Int64|
 PY_KW = re.compile(r"""\b(default|action|const)\s*=\s*([^,)]+)""")
 COMMIT = re.compile(r"""(?:^|[;&|(]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+)?git((?:\s+-[Cc]\s+\S+)*)\s+commit\b""")
 MAX_SHOW = 6
+TRANSCRIPT_TAIL = 4 << 20
 # 리터럴 값만 본다. 다른 변수·식을 넣는 줄(x = y.z, a = f(b))은 기본값이 아니라 코드다
 LITERAL = re.compile(r"""^(?:-?\d[\w.:]*|true|false|True|False|None|nil|null|on|off|yes|no|"[^"]*"|'[^']*'|\[[^\]()]*\]|\([^()]*\)|\{\})$""")
 # 동작이 아닌 겉모양·문서 파일
 SKIP_FILE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|css|scss|less|html?|svg|lock|sum)$|(?:^|/)(?:lang|langs|locales?|i18n|translations?)/", re.I)
+
+
+def comment_of(ln):
+    """줄 끝 주석(# 또는 //). 그 값이 무엇을 하는지 사용자에게 보여 줄 때 쓴다."""
+    m = re.search(r"\s(?:#|//)\s*(.+?)\s*$", ln)
+    return m.group(1)[:60] if m else ""
 
 
 def strip_comment(v):
@@ -70,7 +85,7 @@ def kv_pairs(lines, path):
             continue
         if not LITERAL.match(val):
             continue
-        out[key] = val
+        out[key] = (val, comment_of(ln))
     return out
 
 
@@ -80,11 +95,13 @@ def flag_pairs(lines):
         m = PY_FLAG.search(ln)
         if m:
             kws = {k: strip_comment(v) for k, v in PY_KW.findall(ln)}
-            out[m.group(1)] = json.dumps(kws, sort_keys=True, ensure_ascii=False)
+            h = re.search(r"""help\s*=\s*["']([^"']+)""", ln)
+            out[m.group(1)] = (json.dumps(kws, sort_keys=True, ensure_ascii=False), (h.group(1) if h else comment_of(ln))[:60])
             continue
         m = GO_FLAG.search(ln)
         if m:
-            out[m.group(1)] = strip_comment(m.group(2))
+            h = re.search(r'"([^"]{3,})"\s*\)\s*$', ln.strip())
+            out[m.group(1)] = (strip_comment(m.group(2)), (h.group(1) if h else comment_of(ln))[:60])
     return out
 
 
@@ -95,26 +112,42 @@ def watched(key, old, new, path):
 
 
 def findings(removed, added, path):
-    """지운 줄과 넣은 줄에서 바뀐 기본값·스위치를 찾는다."""
+    """지운 줄과 넣은 줄에서 바뀐 기본값·스위치를 찾는다. 항목: path, key, old, new(None=지움), note(주석·help), flag"""
     found = []
     if SKIP_FILE.search(path or ""):
         return found
     r, a = kv_pairs(removed, path), kv_pairs(added, path)
-    for k, old in r.items():
-        new = a.get(k)
+    for k, (old, note) in r.items():
+        new = a.get(k, (None, ""))[0]
         if new is None:
             if watched(k, old, "", path):
-                found.append(f"{path}: {k} 를 지움 (원래 {old})")
+                found.append(dict(path=path, key=k, old=old, new=None, note=note, flag=False))
         elif new != old and watched(k, old, new, path):
-            found.append(f"{path}: {k} {old} -> {new}")
+            found.append(dict(path=path, key=k, old=old, new=new, note=note or a[k][1], flag=False))
     rf, af = flag_pairs(removed), flag_pairs(added)
-    for k, old in rf.items():
-        new = af.get(k)
-        if new is None:
-            found.append(f"{path}: 플래그 {k} 가 없어짐")
-        elif new != old:
-            found.append(f"{path}: 플래그 {k} 기본값 {old} -> {new}")
+    for k, (old, note) in rf.items():
+        new = af.get(k, (None, ""))[0]
+        if new is None or new != old:
+            found.append(dict(path=path, key=k, old=old, new=new, note=note, flag=True))
     return found
+
+
+ON = re.compile(r"^(?:true|on|yes|enabled?)$", re.I)
+OFF = re.compile(r"^(?:false|off|no|disabled?)$", re.I)
+
+
+def onoff(v):
+    if v is None:
+        return ""
+    return "켜짐 " if ON.match(v) else ("꺼짐 " if OFF.match(v) else "")
+
+
+def show(f):
+    """사용자에게 보이는 한 줄: 파일 키(뜻) 켜짐 True → 꺼짐 False"""
+    name = ("플래그 " if f["flag"] else "") + f["key"] + (f"({f['note']})" if f["note"] else "")
+    if f["new"] is None:
+        return f"{f['path']} {name} 를 지움 (원래 {f['old']})"
+    return f"{f['path']} {name} {onoff(f['old'])}{f['old']} → {onoff(f['new'])}{f['new']}"
 
 
 def split_diff(old_text, new_text):
@@ -211,19 +244,64 @@ def main():
         return
     if not found:
         return
-    shown = found[:MAX_SHOW]
+    shown = [show(f) for f in found[:MAX_SHOW]]
     more = f" 외 {len(found) - MAX_SHOW}건" if len(found) > MAX_SHOW else ""
-    msg = (
-        f"[default-guard] {where}은 기본값·기능 스위치로 보이는 줄을 바꿉니다: " + "; ".join(shown) + more + ". "
-        "크래시·누수·경쟁 조건·보안 구멍처럼 의도와 다르게 도는 것을 고치는 것이 아니라 지금 의도대로 도는 동작"
-        "(기능 켜짐, 속도·타임아웃·주소 기본값, 처리 대상)을 바꾸는 것이면, 사용자에게 먼저 물어야 합니다. "
-        "\"안전하게 고쳐줘\", \"고쳐서 커밋까지\" 는 결함을 고치라는 승인이지 기능을 꺼도 된다는 승인이 아닙니다. "
-        "물을 사람이 없어 이 확인이 거절되면, 이 변경을 되돌리고 바꿀 안·근거(영향 수치)·안 바꾸면 생기는 일을 답에 적어 물으세요."
-    )
+    key = hashlib.sha1("\n".join(sorted(shown)).encode("utf-8")).hexdigest()[:10]
+    mark = f"[default-guard:설명 먼저 {key}]"
+    asked = explained_before(data.get("transcript_path") or "", mark)
+    if asked is False:
+        # 처음 걸림: 확인 창 대신 Claude 에게 되돌려, 무엇을 왜 바꾸는지 사용자에게 먼저 글로 쓰게 한다.
+        # 확인 창(ask)의 글은 사용자에게만 가서 Claude 는 못 본다. 수정 직전 훅이 받는 기록에는
+        # 지금 쓰는 응답이 아직 안 들어 있어(2026-12-06 실측), 설명을 썼는지 확인할 수 없다. 그래서 한 번 되돌린다.
+        reason = (
+            f"{mark} {where}은 의도대로 도는 기본값·기능 스위치를 바꿉니다: " + "; ".join(shown) + more + ". "
+            "크래시·누수·경쟁 조건·보안 구멍을 고치는 것이 아니라 지금 의도대로 도는 동작(기능 켜짐, 속도·시간·주소 기본값, 처리 대상)을 바꾸는 것이면 "
+            "사용자가 정합니다. \"안전하게 고쳐줘\", \"고쳐서 커밋까지\" 는 결함을 고치라는 승인이지 기능을 꺼도 된다는 승인이 아닙니다. "
+            "같은 기능을 함수 본문·호출부 같은 다른 곳에서 끄거나 다른 방식으로 바꾸는 것도 같은 동작 변경이라 사용자가 정합니다. "
+            "바꾸려면 어디서 바꾸든 고치기 전에 사용자에게 글로 먼저 설명하세요: "
+            "① 무엇을 하려는지(왜 바꾸는지) ② 바뀌는 값마다 그 값이 하는 일과 전 → 후 ③ 바뀐 뒤 기능·동작이 어떻게 달라지는지"
+            "(무엇이 더 이상 안 되거나 새로 되는지) ④ 안 바꾸면 생기는 일. 설명을 쓴 뒤 같은 수정을 다시 시도하면 사용자에게 확인 창이 뜹니다. "
+            "물을 사람이 없어 그 확인도 거절되면, 그 동작은 바꾸지 말고 결함만 고친 뒤 위 ①~④ 를 답에 적어 물으세요."
+        )
+        decision = "deny"
+    else:
+        # 두 번째(같은 차례에 같은 변경을 되돌린 기록이 있음)이거나 기록을 못 읽음: 사용자에게 확인 창을 띄운다.
+        # 이 글은 사용자에게 보인다. 사용자가 읽을 말로 쓴다
+        reason = (
+            f"[default-guard] 기본값·기능 스위치를 바꾸는 {where.replace('이 ', '')}입니다. "
+            + ("바로 위 Claude 의 설명(무엇을 왜 바꾸는지, 동작이 어떻게 달라지는지)을 보고 허락할지 정해 주세요. " if asked else
+               "무엇을 왜 바꾸는지 Claude 에게 설명을 받은 뒤 허락할지 정하는 것을 권합니다. ")
+            + "결함 수정을 허락하신 것과는 별개입니다. 바뀌는 값: " + "; ".join(shown) + more
+        )
+        decision = "ask"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                             "permissionDecision": "ask",
-                                             "permissionDecisionReason": msg}}, ensure_ascii=False))
+                                             "permissionDecision": decision,
+                                             "permissionDecisionReason": reason}}, ensure_ascii=False))
 
+
+def explained_before(path, mark):
+    """이번 사용자 메시지 뒤에 같은 변경을 되돌린 기록(mark)이 있으면 True, 없으면 False, 기록을 못 읽으면 None."""
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for ln in reversed(lines):
+        if mark in ln:
+            return True
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if e.get("type") == "user" and not e.get("isMeta"):
+            c = (e.get("message") or {}).get("content")
+            if isinstance(c, str) or (isinstance(c, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c)):
+                return False   # 사람이 보낸 메시지까지 거슬러 올라왔는데 없음: 이번 차례에서 처음이다
+    return False
 
 if __name__ == "__main__":
     try:

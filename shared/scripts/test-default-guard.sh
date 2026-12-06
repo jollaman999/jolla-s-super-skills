@@ -78,6 +78,42 @@ git -C "$R" checkout -q -- app/config.py
 printf 'NEW = 1\n' > "$R/app/extra.py"
 expect pass "새 파일만 넣은 커밋"               "$(bash_in "$R" 'git add -A && git commit -qm "feat: extra"')"
 
+echo "== 처음엔 Claude 에게 되돌리고, 같은 차례의 두 번째에 확인 창"
+TR="${TMPD:?}/t.jsonl"
+mkdir -p "$TMPD"
+tr_user() { "$PY" -c 'import json,sys; print(json.dumps({"type":"user","message":{"content":sys.argv[1]}},ensure_ascii=False))' "$1"; }
+tr_denied() { "$PY" -c 'import json,sys; print(json.dumps({"type":"user","message":{"content":[{"type":"tool_result","content":sys.argv[1],"is_error":True}]}},ensure_ascii=False))' "$1"; }
+edit_tr() { # <파일> <old> <new> <기록>
+  "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Edit","tool_input":{"file_path":sys.argv[1],"old_string":sys.argv[2],"new_string":sys.argv[3]},"transcript_path":sys.argv[4]},ensure_ascii=False))' "$1" "$2" "$3" "$4"
+}
+decision() { printf '%s' "$1" | "$PY" "$HOOK" | "$PY" -c 'import json,sys
+t=sys.stdin.read().strip()
+d=json.loads(t)["hookSpecificOutput"] if t else {}
+print(d.get("permissionDecision","pass")); print(d.get("permissionDecisionReason",""))'; }
+check() { # <기대 결정> <설명> <훅 입력> [이유에 있어야 할 말]
+  local out got
+  out=$(decision "$3"); got=$(printf '%s\n' "$out" | head -1)
+  if [ "$got" != "$1" ]; then FAIL=$((FAIL+1)); printf '  실패  %s: %s 여야 하는데 %s\n' "$2" "$1" "$got"; return; fi
+  if [ -n "${4:-}" ] && ! printf '%s' "$out" | grep -qF -- "$4"; then FAIL=$((FAIL+1)); printf '  실패  %s: 이유에 "%s" 가 없음: %s\n' "$2" "$4" "$(printf '%s' "$out" | tail -1 | cut -c1-200)"; return; fi
+  PASS=$((PASS+1))
+}
+OLD='    "harvest": True,      # 교차 서브넷 MAC 수집'
+NEW='    "harvest": False,     # 교차 서브넷 MAC 수집'
+tr_user "누수 고쳐줘" > "$TR"
+first=$(decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")")
+check deny "이번 차례에 처음이면 Claude 에게 되돌림" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "① 무엇을 하려는지"
+mark=$(printf '%s\n' "$first" | tail -1 | grep -o '\[default-guard:설명 먼저 [0-9a-f]*\]')
+[ -n "$mark" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  되돌린 이유에 표식이 없음"; }
+tr_denied "$mark 이 수정은 …" >> "$TR"
+check ask  "같은 차례에 같은 변경이 다시 오면 확인 창" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "바로 위 Claude 의 설명"
+check ask  "확인 창에 주석에서 가져온 뜻과 켜짐·꺼짐" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "harvest(교차 서브넷 MAC 수집) 켜짐 True → 꺼짐 False"
+tr_user "다른 것도 고쳐줘" >> "$TR"
+check deny "사용자가 새 메시지를 보낸 뒤면 다시 처음" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")"
+check deny "다른 변경이면 처음"                      "$(edit_tr app/config.py '    "send_rate": 20000,' '    "send_rate": 100,' "$TR")"
+check ask  "기록을 못 읽으면 바로 확인 창"            "$(edit_tr app/config.py "$OLD" "$NEW" "$TMPD/없는파일.jsonl")"
+check ask  "argparse help 를 뜻으로 붙임"             "$(edit app/main.py '    ap.add_argument("--no-harvest", action="store_true", help="교차 서브넷 수집 끄기")' '    ap.add_argument("--harvest", action="store_true", help="교차 서브넷 수집 켜기")')" "교차 서브넷 수집 끄기"
+rm -f "${TR:?}"
+
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
 expect pass "JSON 이 아님" "not json"
