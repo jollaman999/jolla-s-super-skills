@@ -9,6 +9,10 @@
 #   1. 끝 부분에 사용자 결정을 묻는 말이 있다 ("정해 주세요", "~할까요?", "알려 주시면", a/b 선택지)
 #   2. 입력의 background_tasks 가 비어 있지 않다. 백그라운드 작업이 끝나면 세션이 다시 깨는 상태다
 #
+# 백그라운드 작업을 기다리며 끝나면 언제 끝날지도 있어야 한다 (`약 20분`, `15:00 쯤`, 모르면 모르는 이유).
+# 2026-11-15 ~ 12-06 세션에서 상태를 되물은 43건을 읽어 보니 9건이 "진행 중입니다, 끝나면 이어서 합니다" 뒤의
+# "얼마나 걸릴꺼 같아?" 였다. 한 세션에서는 같은 질문이 다섯 번 나왔다. `대기 중:` 줄이 있어도 시각이 없으면 막는다.
+#
 # 입력: 훅 JSON (stdin). last_assistant_message, stop_hook_active, background_tasks 를 쓴다.
 #   last_assistant_message 가 없는 판이면 transcript_path 의 마지막 assistant 글을 읽는다.
 # 출력: 걸렸을 때만 {"decision": "block", "reason": ...} 한 줄. 나머지는 아무것도 안 낸다.
@@ -31,6 +35,18 @@ ASK = re.compile(
     r"|(?m:^\s*-?\s*b\.\s)"
 )
 WAIT_LINE = re.compile(r"^대기\s*중\s*:")
+# 끝날 시각. "몇 분" 처럼 숫자가 없는 말은 안 친다 (그 말 뒤에도 "언제 끝나?" 가 왔다)
+# 숫자+단위는 뒤에 뒤·쯤·남음·걸릴 같은 말이 붙거나 앞에 약·예상이 붙을 때만 친다.
+# "30초마다", "최근 1분 동안", "5분 주기", "26일 시험" 이 끝날 시각으로 잘못 읽혀 되묻게 한 응답을 통과시켰다
+# 14:47:28 같은 로그 시각은 끝날 시각이 아니라 기록이라, HH:MM 은 뒤에 쯤·까지·전후·에는 같은 말이 붙을 때만 친다.
+# "14:48 에 새로 만들어졌습니다" 처럼 지난 일을 적은 "에" 는 치지 않는다
+ETA = re.compile(
+    r"\d+\s*(?:~\s*\d+\s*)?(?:초|분|시간|일)\s*(?:뒤|후|쯤|안팎|정도|이내|안에|남|더|걸릴|걸립|걸려)"
+    r"|(?:약|대략|앞으로|예상|추정)\s*\d+\s*(?:~\s*\d+\s*)?(?:초|분|시간)"
+    r"|\d{1,2}:\d{2}\s*(?:~\s*\d{1,2}:\d{2}\s*)?(?:쯤|께|까지|전후|안에|이전|에는|이면)"
+    r"|\d{1,2}\s*시\s*(?:\d{1,2}\s*분\s*)?(?:쯤|께|까지|전후|이후)"
+    r"|(?:언제\s*끝날지|끝나는\s*시각|끝날\s*시각|남은\s*시간)[^\n.]{0,40}(?:모릅|모르|알\s*수\s*없)"
+)
 
 
 def last_text_from_transcript(path):
@@ -78,20 +94,29 @@ def main():
         text = last_text_from_transcript(data.get("transcript_path") or "")
     if not text.strip():
         return
-    if WAIT_LINE.match(last_line(text)):
-        return
-
+    has_wait = bool(WAIT_LINE.match(last_line(text)))
     asks = bool(ASK.search(text[-TAIL_CHARS:]))
     bg = data.get("background_tasks")
     waiting_bg = isinstance(bg, list) and len(bg) > 0
     if not (asks or waiting_bg):
+        return
+    if has_wait:
+        if waiting_bg and not ETA.search(text):
+            reason = (
+                "방금 응답은 백그라운드 작업을 기다리며 끝나는데 언제 끝날지가 없습니다. "
+                "앞 응답을 다시 쓰지 말고 한 줄만 내세요: `대기 중: <무엇이> <언제쯤 끝나는지> (근거: <진행률·지난번 걸린 시간 등>)`. "
+                "로그의 진행률이나 지난 실행 시간으로 어림하고, 정말 모르면 왜 모르는지와 언제 다시 알릴지를 적습니다. "
+                "끝날 시각이 이미 위에 있으면 아무것도 덧붙이지 말고 끝내세요."
+            )
+            sys.stdout.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False) + "\n")
         return
 
     what = "사용자 답" if asks else "백그라운드 작업"
     reason = (
         f"방금 응답은 {what}을 기다리며 끝나는데 끝 줄이 `대기 중:` 이 아닙니다 (CLAUDE.md 응답 형식, reporting.md 8절). "
         "앞 응답을 다시 쓰지 말고 `대기 중: <무엇을 기다리는지>` 한 줄만 내세요. "
-        "사용자 답이면 무엇에 답하면 되는지(선택지 번호와 내용), 백그라운드 작업이면 무엇이 언제쯤 끝나는지를 적습니다. "
+        "사용자 답이면 무엇에 답하면 되는지(선택지 번호와 내용), 백그라운드 작업이면 무엇이 언제쯤 끝나는지를 "
+        "`약 20분 뒤`, `15:00 쯤` 처럼 적고 근거(진행률, 지난번 걸린 시간)를 붙입니다. 모르면 왜 모르는지를 적습니다. "
         "실제로 기다리는 것이 없으면 아무것도 덧붙이지 말고 끝내세요."
     )
     sys.stdout.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False) + "\n")
