@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# remind-guard.py 를 시험한다. 훅 입력 JSON 을 stdin 으로 넣고, 모은 지시가 출력과 상태 파일에 남는지 본다.
+# 임시 설정 폴더(CLAUDE_CONFIG_DIR)를 써서 사용자의 ~/.claude/remind 는 건드리지 않는다. 세션을 안 띄우므로 즉시 끝난다.
+#
+# usage: shared/scripts/test-remind-guard.sh
+#   RM=<경로> 를 주면 그 판을 시험한다. 일부러 망가뜨린 사본으로 이 시험이 실패를 잡는지 볼 때 쓴다.
+# exit: 0=전부 통과  1=실패 있음  2=python 이 없음
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+HOOK="${RM:-$HERE/remind-guard.py}"
+PY=""
+for _c in python3 python py; do
+  command -v "$_c" >/dev/null 2>&1 && "$_c" -c 'import sys' >/dev/null 2>&1 && { PY="$_c"; break; }
+done
+[ -n "$PY" ] || { echo "python 이 없습니다"; exit 2; }
+
+TMPD=$(mktemp -d)
+export CLAUDE_CONFIG_DIR="${TMPD:?}"
+PASS=0; FAIL=0
+mk() { # <session_id> <프롬프트>
+  "$PY" -c 'import json,sys; print(json.dumps({"hook_event_name":"UserPromptSubmit","session_id":sys.argv[1],"prompt":sys.argv[2]},ensure_ascii=False))' "$1" "$2"
+}
+run() { printf '%s' "$1" | "$PY" -B "$HOOK"; }
+# 출력에 그 말이 있는지(has) 없는지(not)
+expect() { # <has|not> <설명> <찾을 말> <훅 입력>
+  local want="$1" what="$2" needle="$3" out rc got
+  out=$(run "$4"); rc=$?
+  if [ "$rc" -ne 0 ]; then FAIL=$((FAIL+1)); printf '  실패  %s: 종료 코드 %s\n' "$what" "$rc"; return; fi
+  if [ -n "$needle" ] && printf '%s' "$out" | grep -qF -- "$needle"; then got=has; else got=not; fi
+  if [ "$got" = "$want" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  실패  %s: %s 여야 하는데 %s (출력: %s)\n' "$what" "$want" "$got" "$(printf '%s' "$out" | cut -c1-160)"; fi
+}
+count() { # <session_id>  상태 파일의 항목 수
+  "$PY" -c 'import json,sys
+try: print(len(json.load(open(sys.argv[1]))))
+except Exception: print(0)' "$TMPD/remind/$1.json"
+}
+expect_count() { # <session_id> <기대 수> <설명>
+  local n; n=$(count "$1")
+  if [ "$n" = "$2" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  실패  %s: 항목 %s개여야 하는데 %s개\n' "$3" "$2" "$n"; fi
+}
+
+echo "== 미뤄 둔 지시를 모아 다음 메시지에도 보여 줌"
+expect has "끝나면 지시를 받은 그 메시지"      "끝나면 새버전으로 띄워"  "$(mk s1 '팀원 셋으로 나눠서 고쳐줘. 끝나면 새버전으로 띄워')"
+expect has "상관없는 다음 메시지에도 보임"      "끝나면 새버전으로 띄워"  "$(mk s1 'README 오타도 봐줘')"
+expect has "계속해 에도 보임"                  "끝나면 새버전으로 띄워"  "$(mk s1 '계속해')"
+expect_count s1 1 "끝나면 지시 하나만 모임"
+echo "== 계속 지킬 것·대상을 정한 것"
+expect has "하면서"                            "푸시하면서"             "$(mk s2 '커밋한건 계속 푸시하면서해')"
+expect has "병렬로"                            "병렬로 빠르게"          "$(mk s2 '병렬로 빠르게 진행해')"
+expect has "브랜치 지정"                       "fix/TICKET-1"           "$(mk s2 'web-app 브랜치에도 반영해줘 fix/TICKET-1')"
+expect has "A 말고 B 쪽에"                     "/lib/systemd/system"   "$(mk s2 '/etc/systemd 말고 /lib/systemd/system 쪽에 넣는 방식으로 해줘')"
+expect_count s2 4 "넷 다 모임"
+echo "== 모으지 않음"
+expect not "질문"                              "[remind-guard]"         "$(mk s3 '끝나면 알려줄래?')"
+expect not "진행 말"                           "[remind-guard]"         "$(mk s3 'ㄱㄱ')"
+expect not "붙여 넣은 글 안의 말"               "[remind-guard]"         "$(mk s3 '<pasted_content id="1">끝나면 서버를 재시작합니다</pasted_content> 이거 봐줘')"
+expect not "지시 말이 없는 요청"                "[remind-guard]"         "$(mk s3 'README 의 포트를 9090 으로 바꿔줘')"
+expect_count s3 0 "아무것도 안 모임"
+echo "== 세션끼리 섞이지 않음·같은 말은 한 번"
+expect not "다른 세션의 지시는 안 보임"         "새버전으로"             "$(mk s3 '로그 봐줘')"
+run "$(mk s1 '끝나면 새버전으로 띄워')" >/dev/null
+expect_count s1 1 "같은 지시를 다시 보내도 하나"
+echo "== 개수·나이 상한"
+for i in 1 2 3 4 5 6 7 8 9 10; do run "$(mk s4 "끝나면 작업 $i 해")" >/dev/null; done
+expect_count s4 8 "8개까지만 둠"
+expect not "가장 오래된 것은 빠짐"              "작업 1 해"              "$(mk s4 '상태 봐줘')"
+"$PY" -c 'import json,sys; json.dump([{"t":0,"text":"끝나면 옛날 일 해"}],open(sys.argv[1],"w"))' "$TMPD/remind/s5.json"
+expect not "24시간 지난 항목은 안 보임"          "옛날 일"                "$(mk s5 '로그 봐줘')"
+echo "== 깨지지 않음"
+expect not "빈 입력"                           "[remind-guard]"         ""
+expect not "JSON 이 아님"                      "[remind-guard]"         "not json"
+expect not "이상한 세션 id"                     "[remind-guard]"         "$(mk '../x' '끝나면 띄워')"
+[ ! -e "$TMPD/x.json" ] && [ ! -e "$TMPD/remind/../x.json" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  세션 id 로 폴더 밖에 파일을 만듦"; }
+
+# 시험 폴더는 이 스크립트가 mktemp -d 로 만든 것이다. 안의 파일 이름을 다 적을 수 없어 그 폴더 하나만 지운다
+case "$TMPD" in "${TMPDIR:-/tmp}"/tmp.*) rm -rf -- "${TMPD:?}" ;; *) echo "  시험 폴더를 남겼습니다: $TMPD" ;; esac
+
+printf '\n%d개 중 %d개 통과, %d개 실패\n' "$((PASS+FAIL))" "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

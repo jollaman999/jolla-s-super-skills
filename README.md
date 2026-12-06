@@ -112,7 +112,14 @@ Bash 로는 `git commit` 직전에 `git diff HEAD` 를 봅니다. heredoc·`sed 
 리터럴 값만 보고(다른 변수를 넣는 대입은 안 봄), 문서·스타일·번역 파일과 새로 만들거나 지운 파일은 보지 않습니다.
 판정은 `shared/scripts/test-default-guard.sh` 로 시험합니다.
 
-`--yes` 로 설치하면 이 다섯 훅은 묻지 않고 건너뜁니다. 같이 걸려면 `--hook lang-guard`, `--hook until-guard`, `--hook kill-guard`, `--hook report-guard`, `--hook default-guard` 를 줍니다.
+이어서 **미리 해 둔 지시를 잊지 않게 하는 훅**(`shared/scripts/remind-guard.py`, UserPromptSubmit)을 걸지 물어봅니다.
+사용자 메시지에서 "끝나면 ~해", "~하면서 해", "앞으로", "병렬로", "이 브랜치에", "A 말고 B 쪽에" 같은 지시를 세션별로 모아 두고,
+메시지가 올 때마다 Claude 에게 "이 세션에서 미리 해 둔 지시" 로 다시 보여 줍니다. 질문(물음표로 끝남)과 "계속해" 같은 진행 말, 붙여 넣은 글은 모으지 않습니다.
+세션마다 오래된 것부터 8개, 24시간 안의 것만 설정 폴더의 `remind/` 에 둡니다. 대화가 길어져 요약돼도 파일에 남습니다.
+2주치 세션에서 "끝나면 새버전으로 띄워" 를 한 세션에서 다섯 번 보내는 것처럼 같은 지시를 다시 보낸 경우가 18건 있어서 넣었습니다.
+판정은 `shared/scripts/test-remind-guard.sh` 로 시험합니다.
+
+`--yes` 로 설치하면 이 여섯 훅은 묻지 않고 건너뜁니다. 같이 걸려면 `--hook lang-guard`, `--hook until-guard`, `--hook kill-guard`, `--hook report-guard`, `--hook default-guard`, `--hook remind-guard` 를 줍니다.
 
 **python·jq·sshpass 가 없으면 설치할지 물어봅니다.** 실행할 명령을 보여 주고 `[Y/n]` 로 묻습니다.
 

@@ -14,7 +14,7 @@
 #   --dry-run     : 무엇을 할지만 출력하고 아무것도 안 바꾼다
 #   --uninstall   : 이 스크립트가 설치한 것만 지운다 (남의 파일은 안 건드린다)
 #   --yes         : 물어보지 않고 기본값(전역·링크)으로 진행한다. 묻는 훅은 건너뛴다
-#   --hook NAME   : 그 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard)은 묻지 않고 건다. 여러 번 줄 수 있다. --yes 와 같이 쓴다
+#   --hook NAME   : 그 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard, remind-guard)은 묻지 않고 건다. 여러 번 줄 수 있다. --yes 와 같이 쓴다
 #   --refresh-hooks : 설치는 다시 하지 않고 훅만 맞춘다. 걸린 훅은 지금 판의 명령으로 고쳐 쓰고,
 #                   안 걸렸고 아직 안 물어본 훅은 "새 훅:" 줄로 알리기만 한다. 자동 업데이트(self-update.sh)가 당긴 뒤 부른다
 #
@@ -58,7 +58,7 @@ while [ $# -gt 0 ]; do
     --check)      CHECK=1 ;;
     --refresh-hooks) REFRESH=1 ;;
     --yes|-y)     YES=1 ;;
-    --hook)       shift; case "${1:-}" in lang-guard|until-guard|kill-guard|report-guard|default-guard) HOOKS="$HOOKS$1 " ;; *) echo "모르는 훅: ${1:-} (lang-guard, until-guard, kill-guard, report-guard, default-guard)" >&2; exit 2 ;; esac ;;
+    --hook)       shift; case "${1:-}" in lang-guard|until-guard|kill-guard|report-guard|default-guard|remind-guard) HOOKS="$HOOKS$1 " ;; *) echo "모르는 훅: ${1:-} (lang-guard, until-guard, kill-guard, report-guard, default-guard, remind-guard)" >&2; exit 2 ;; esac ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "모르는 인자: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -285,10 +285,14 @@ report_cmd() { # <설치위치>
 default_cmd() { # <설치위치>
   printf 'P="%s/skills/shared/scripts/default-guard.py"; [ -f "$P" ] && %s "$P"; exit 0' "$1" "${HOOK_PY:-$PY}"
 }
+# 사용자가 미리 해 둔 지시("끝나면 ~해", "~하면서", "이 브랜치에")를 모아 메시지마다 다시 보여 준다 (remind-guard.py).
+remind_cmd() { # <설치위치>
+  printf 'P="%s/skills/shared/scripts/remind-guard.py"; [ -f "$P" ] && %s "$P"; exit 0' "$1" "${HOOK_PY:-$PY}"
+}
 
 # 고를 수 있는 훅의 목록과 설명. 설치(opt_hook)와 --refresh-hooks(자동 업데이트)가 같이 쓴다.
 # 새 훅을 더하면 여기와 --hook 인자 목록, 해제 쪽 기록 키만 더한다.
-OPT_HOOKS="lang-guard until-guard kill-guard report-guard default-guard"
+OPT_HOOKS="lang-guard until-guard kill-guard report-guard default-guard remind-guard"
 hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TITLE HI_INTRO HI_WHAT HI_NOTE 를 채운다
   HI_MATCH=""
   case "$1" in
@@ -326,6 +330,12 @@ hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TITLE HI_INTRO HI_WHA
       HI_INTRO="의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅을 걸 수 있습니다."
       HI_WHAT="파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꾸면 실행 전에 확인 창을 띄운다"
       HI_NOTE="고칠 내용과 git diff 만 읽고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" ;;
+    remind-guard)
+      # 미뤄 둔 지시·계속 지시를 잊어 사용자가 같은 말을 되풀이했다 (11-22 ~ 12-06 세션 37개에서 18건).
+      HI_EV=UserPromptSubmit; HI_KEY=UserPromptSubmit-remind; HI_CMDF=remind_cmd; HI_TITLE="계속 지시 훅"
+      HI_INTRO="미리 해 둔 지시('끝나면 ~해', '~하면서 해', '이 브랜치에')를 잊지 않게 하는 훅을 걸 수 있습니다."
+      HI_WHAT="사용자 메시지에서 끝나면·하면서·앞으로·병렬로·브랜치 같은 말이 든 지시를 세션별로 모아 두고, 메시지마다 Claude 에게 다시 보여 준다"
+      HI_NOTE="메시지 글만 읽고, 네트워크 없음. 모은 지시는 설정 폴더의 remind/ 에 24시간 둡니다" ;;
     *) return 1 ;;
   esac
 }
@@ -609,6 +619,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
       elif hook_edit "$DEST/settings.json" remove PreToolUse default-guard.py; then say "  제거   settings.json 의 PreToolUse 훅 (default-guard)"
       else say "  건너뜀 settings.json 의 PreToolUse 훅 (default-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
     fi
+    if grep -qxF "hook=UserPromptSubmit-remind" "$MANIFEST" 2>/dev/null; then
+      if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 UserPromptSubmit 훅 (remind-guard)"
+      elif hook_edit "$DEST/settings.json" remove UserPromptSubmit remind-guard.py; then say "  제거   settings.json 의 UserPromptSubmit 훅 (remind-guard)"
+      else say "  건너뜀 settings.json 의 UserPromptSubmit 훅 (remind-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
+    fi
     if grep -qxF "hook=Stop-report" "$MANIFEST" 2>/dev/null; then
       if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 Stop 훅 (report-guard)"
       elif hook_edit "$DEST/settings.json" remove Stop report-guard.py; then say "  제거   settings.json 의 Stop 훅 (report-guard)"
@@ -687,7 +702,7 @@ if [ "$CHECK" -eq 1 ]; then
 fi
 
 # --- python·jq·sshpass 가 없으면 설치할지 묻는다 ---
-# python 이 없으면 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard)을 못 쓰고, 지난 세션 검색은 jq 로 대신 돈다.
+# python 이 없으면 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard, remind-guard)을 못 쓰고, 지난 세션 검색은 jq 로 대신 돈다.
 # jq 는 eval(verify-impl/evals)과, python 이 없을 때 지난 세션 검색(session-grep.sh)에 쓴다.
 # sshpass 는 verify-impl 이 비밀번호로 SSH 접속할 때 쓴다. Windows 는 winget 판, Linux 는 배포판 패키지, macOS 는 brew.
 # python: Windows 는 winget, Linux 는 /etc/os-release 로 배포판 계열을 보고 그 패키지 관리자, macOS 는 brew.
@@ -770,7 +785,7 @@ linux_install() { # <패키지 이름> - 물어보고 설치. 0 이면 설치 �
 offer_python() { # 0 이면 PY 를 새로 정했다
   local cmd _p
   say
-  say "python 이 없습니다. 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard)에 씁니다. 지난 세션 검색은 jq 로도 됩니다."
+  say "python 이 없습니다. 훅(lang-guard, until-guard, kill-guard, report-guard, default-guard, remind-guard)에 씁니다. 지난 세션 검색은 jq 로도 됩니다."
   if is_windows; then
     if _p=$(find_win_python); then   # 깔려 있지만 PATH 에 없는 python. 훅에도 이 경로를 넣는다
       PY="$_p"; say "  PATH 에는 없지만 설치 위치에 있어 이것을 씁니다: $PY"; return 0
