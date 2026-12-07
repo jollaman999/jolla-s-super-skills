@@ -134,10 +134,16 @@ def watched(key, old, new, path):
 
 
 def kept_fallback(lit, expr):
-    """리터럴 lit 이 식 끝의 대체값 자리(or 40, get("X", 40), default=40)에 있으면 True: 기본값은 그대로다.
-    40 * 1000 처럼 식 안에 섞인 것은 값이 바뀔 수 있어 False"""
+    """리터럴 lit 이 식 끝의 대체값 자리에 있으면 True: 기본값은 그대로다.
+    대체값 자리: or 40, || 40, ?? 40, ?: 40, get("X", 40), cmp.Or(a, 40), default=40, unwrap_or(40), ${X:-40}.
+    숫자·참거짓은 따옴표를 쳐도 같게 본다(getenv("X", "40")). 40 * 1000, minutes(40) 처럼 식 안에 섞인 것은 값이 바뀔 수 있어 False"""
     o = re.escape(lit)
-    return bool(re.search(r"\bor\s+" + o + r"\s*\)*$", expr) or re.search(r"(?:,|\bdefault\s*=)\s*" + o + r"\s*\)+$", expr))
+    if LITERAL.match(lit) and not lit[:1] in "\"'[({":
+        o = "[\"']?" + o + "[\"']?"
+    end = r"\s*\)*\s*;?$"
+    return bool(re.search(r"(?:\bor|\|\||\?\?|\?:)\s*" + o + end, expr)
+                or re.search(r"(?:,|\bdefault\s*=|\b(?:unwrap_or|or_else|orElse|getOrElse|getOrDefault|withDefault)\s*\()\s*" + o + r"\s*\)+\s*;?$", expr)
+                or re.search(r"^[\"']?\$\{\w+:?[-=]" + re.escape(lit) + r"\}[\"']?$", expr))
 
 
 def clip(expr):
@@ -164,6 +170,8 @@ def findings(removed, added, path):
             if watched(k, old, "", path):
                 found.append(dict(path=path, key=k, old=old, new=None, note=note, flag=False))
         elif new != old and watched(k, old, new, path):
+            if kept_fallback(old, new) or kept_fallback(new, old):  # "${X:-40}" 처럼 따옴표 친 셸 대체값도 리터럴로 읽힌다
+                continue
             found.append(dict(path=path, key=k, old=old, new=new, note=note or a[k][1], flag=False))
     for k, (new, note) in a.items():
         # 반대로 식이던 값을 리터럴로: X = float(os.environ.get("X") or 40) -> X = 5
