@@ -65,6 +65,26 @@ git status --porcelain | head
 
 ## 2. 이전 릴리즈 형식 확인
 
+**먼저 릴리즈를 누가 만드는지 본다.** 6~8절이 여기서 갈린다.
+
+```sh
+grep -ln "tags:" .github/workflows/*.y*ml 2>/dev/null                  # 태그 push 로 도는 workflow 가 있나
+grep -n "for-each-ref\|tag -l --format\|contents\|gh release create" .github/workflows/*.y*ml   # 노트를 어디서 읽나
+command -v gh || echo "gh 없음"
+```
+
+| 본 것 | 릴리즈를 만드는 쪽 | 6절 태그 | 7절 | 8절 대기 |
+|-------|--------------------|----------|-----|----------|
+| 태그 push 로 도는 workflow 가 태그 메시지를 노트로 씀 (예: why-hwp) | Actions | `git tag -a <vX.Y.Z> --cleanup=verbatim -F <노트파일>`. 가벼운 태그면 노트가 비어 workflow 가 실패한다 | 하지 않는다. 직접 만들면 workflow 와 겹친다 | workflow 가 끝나고 릴리즈가 생길 때까지 |
+| workflow 가 없거나 릴리즈를 안 만듦 | 내가 `gh release create` | `git tag <vX.Y.Z>` | 아래대로 | CD 가 있으면 그것 |
+
+**`gh` 가 없는 PC 도 있다.** 그때 조회는 GitHub API 를 `curl` 로 본다 (공개 repo 는 토큰 없이 된다).
+
+```sh
+curl -fsS https://api.github.com/repos/<owner>/<repo>/releases/latest | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["tag_name"],[a["name"] for a in d["assets"]])'
+curl -fsS "https://api.github.com/repos/<owner>/<repo>/actions/runs?per_page=1" | python3 -c 'import json,sys;r=json.load(sys.stdin)["workflow_runs"][0];print(r["status"],r["conclusion"])'
+```
+
 **형식을 지어내지 않는다.** 그 repo 의 직전 릴리즈를 그대로 본다.
 
 ```sh
@@ -130,7 +150,7 @@ PR 을 만드는 시점은 그대로 9절의 **CD 가 이미지를 다 만든 �
 ```sh
 git add <경로들>          # git add -A 를 쓰지 않는다
 git commit -m "<그 repo 스타일>"
-git tag <vX.Y.Z>
+git tag <vX.Y.Z>                    # Actions 가 태그 메시지로 릴리즈를 만들면 git tag -a <vX.Y.Z> --cleanup=verbatim -F <노트파일> (2절 표)
 git push origin <branch> && git push origin <vX.Y.Z>
 ```
 
@@ -138,7 +158,8 @@ git push origin <branch> && git push origin <vX.Y.Z>
 
 ## 7. 릴리즈 생성 · 바이너리 첨부
 
-**승인받은 노트로 릴리즈를 만든다.** 태그만 밀면 릴리즈는 생기지 않는다.
+**승인받은 노트로 릴리즈를 만든다.** 2절에서 Actions 가 릴리즈를 만든다고 봤으면 이 절은 건너뛴다. 노트는 6절의 태그 메시지에 이미 들어갔다.
+그렇지 않은 repo 는 태그만 밀면 릴리즈가 생기지 않는다.
 
 ```sh
 gh release create <vX.Y.Z> --repo <owner>/<repo> --title "<vX.Y.Z>" --notes-file <노트파일>
@@ -163,6 +184,8 @@ for i in $(seq 1 40); do            # 40 × 30s = 20분 상한
   sleep 30
 done
 ```
+
+`gh` 가 없으면 2절의 `actions/runs` 조회를 같은 상한으로 돌린다. Actions 가 릴리즈를 만드는 repo 는 run 이 끝난 뒤 `releases/latest` 의 태그와 에셋이 이전 릴리즈와 같은 조합인지 본다 (7절의 에셋 대조).
 
 **상한 없는 폴링을 하지 않는다.** 상한에 걸리면 멈추고 알린다.
 
