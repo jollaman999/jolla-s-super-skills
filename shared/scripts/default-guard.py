@@ -62,9 +62,19 @@ COMPOSE_FILE = re.compile(r"^(?:docker-)?compose(?:[._-][\w-]+)*\.ya?ml$", re.I)
 COMPOSE_NOT_DEFAULT = {"test", "entrypoint", "command", "version"}
 
 
+# Spring 설정. 이름에 config·settings 가 없다
+APP_CONF_FILE = re.compile(r"^(?:application|bootstrap)(?:[-_.][\w-]+)*\.(?:ya?ml|properties)$", re.I)
+# 따옴표 없는 문자열이 값인 파일. 코드 파일에서 따옴표 없는 낱말은 값이 아니라 다른 변수다
+PLAIN_CONF = re.compile(r"\.(?:ya?ml|env|properties|ini|cfg|conf)$|(?:^|/)\.env(?:\.[\w-]+)?$", re.I)
+BARE = re.compile(r"^[A-Za-z_][\w.-]*$")
+# 따옴표 없는 문자열은 이런 키일 때만 본다. 이름·경로·주소 같은 문자열까지 보면 설정 파일을 고칠 때마다 묻는다
+MODE_KEY = re.compile(r"mode|level|strategy|policy|profile|backend|driver|engine|protocol|scheme|method|algorithm|"
+                      r"cipher|ssl|tls|auth|verify|secure|cache|debug|scan", re.I)
+
+
 def is_config(path):
     base = os.path.basename(path or "")
-    return bool(CONFIG_FILE.search(base) or COMPOSE_FILE.match(base))
+    return bool(CONFIG_FILE.search(base) or COMPOSE_FILE.match(base) or APP_CONF_FILE.match(base))
 
 
 BOOL = re.compile(r"^(?:true|false|on|off|yes|no|enabled|disabled)$", re.I)
@@ -79,7 +89,8 @@ COMMIT = re.compile(r"""(?:^|[;&|(]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+)?git(
 MAX_SHOW = 6
 TRANSCRIPT_TAIL = 4 << 20
 # 리터럴 값만 본다. 다른 변수·식을 넣는 줄(x = y.z, a = f(b))은 기본값이 아니라 코드다
-LITERAL = re.compile(r"""^(?:-?\d[\w.:]*|true|false|True|False|None|nil|null|on|off|yes|no|"[^"]*"|'[^']*'|\[[^\]()]*\]|\([^()]*\)|\{\})$""")
+GO_DUR = r"time\.(?:Nanosecond|Microsecond|Millisecond|Second|Minute|Hour)"
+LITERAL = re.compile(r"""^(?:(?:-?\d[\d_.]*\s*\*\s*|time\.Duration\(\d[\d_.]*\)\s*\*\s*)?""" + GO_DUR + r"""(?:\s*\*\s*\d[\d_.]*)?|-?\d[\w.:]*|true|false|True|False|None|nil|null|on|off|yes|no|"[^"]*"|'[^']*'|\[[^\]()]*\]|\([^()]*\)|\{\})$""")
 # 동작이 아닌 겉모양·문서 파일
 SKIP_FILE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|css|scss|less|html?|svg|lock|sum)$|(?:^|/)(?:lang|langs|locales?|i18n|translations?)/", re.I)
 
@@ -112,6 +123,7 @@ def kv_pairs(lines, path, literal_only=True):
     compose = bool(COMPOSE_FILE.match(os.path.basename(path or "")))
     kv = KV_YAML if re.search(r"\.ya?ml$", path or "", re.I) else KV
     sl = slashes_of(path)
+    plain = bool(PLAIN_CONF.search(path or ""))
     out = {}
     for ln in lines:
         if PY_FLAG.search(ln) or GO_FLAG.search(ln):
@@ -126,7 +138,9 @@ def kv_pairs(lines, path, literal_only=True):
         if compose and key in COMPOSE_NOT_DEFAULT:
             continue
         if literal_only and not LITERAL.match(val):
-            continue
+            # yaml·.env 의 mode: aggressive 처럼 따옴표 없는 문자열은 동작을 정하는 키일 때만 값으로 본다
+            if not (plain and BARE.match(val) and (SENSITIVE.search(key) or MODE_KEY.search(key))):
+                continue
         out[key] = (val, comment_of(ln, sl))
     return out
 
@@ -150,14 +164,16 @@ def flag_pairs(lines):
 def watched(key, old, new, path):
     if SENSITIVE.search(key) or is_config(path):
         return True
+    if MODE_KEY.search(key) and PLAIN_CONF.search(path or ""):
+        return True
     return bool(BOOL.match(old or "")) or bool(BOOL.match(new or ""))
 
 
 def same_value(a, b):
-    """띄어쓰기만 다른 목록은 같은 값이다: [ "sh", "-c" ] 와 ["sh", "-c"]. 따옴표 안은 그대로 둔다"""
+    """띄어쓰기만 다른 목록·곱은 같은 값이다: [ "sh", "-c" ] 와 ["sh", "-c"], 30*time.Second 와 30 * time.Second. 따옴표 안은 그대로 둔다"""
     def canon(v):
         parts = re.split(r"(\"[^\"]*\"|'[^']*')", v)
-        return "".join(x if i % 2 else re.sub(r"\s*([\[\](){},])\s*", r"\1", x) for i, x in enumerate(parts))
+        return "".join(x if i % 2 else re.sub(r"\s*([\[\](){},*])\s*", r"\1", x) for i, x in enumerate(parts))
     return a == b or canon(a) == canon(b)
 
 
@@ -252,6 +268,40 @@ def show(f):
     return f"{short(f['path'])} {name}: {val(f['old'])} → {val(f['new'])}"
 
 
+GO_BLOCK = re.compile(r"^(const|var)\s*\(\s*(?://.*)?$")
+GO_TYPED = re.compile(r"^((?:const|var)\s+)([A-Za-z_]\w*)\s+[\w.*\[\]]+(\s*=)")
+GO_TYPED_BODY = re.compile(r"^([A-Za-z_]\w*)\s+[\w.*\[\]]+(\s*=)")
+
+
+def go_flat(text):
+    """Go 의 const ( ... ) / var ( ... ) 블록 안 줄을 'const X = 30' 처럼 최상위 꼴로 펴고 타입(X time.Duration = 30)을 뗀다.
+    펴지 않으면 블록 안 줄은 들여쓰여 있어 함수 안 대입과 구별이 안 돼 보지 않게 된다"""
+    out, blk = [], None
+    for ln in text.splitlines():
+        if blk is None:
+            m = GO_BLOCK.match(ln)
+            if m:
+                blk = m.group(1)
+            elif ln.startswith(("const ", "var ")):
+                ln = GO_TYPED.sub(r"\1\2\3", ln)
+            out.append(ln)
+            continue
+        if ln.strip().startswith(")"):
+            blk = None
+            out.append(ln)
+            continue
+        if re.match(r"^(?:\t| {2,8})[A-Za-z_]", ln):   # 블록 바로 안의 한 단계 들여쓴 줄
+            body = GO_TYPED_BODY.sub(r"\1\2", ln.strip())
+            out.append(f"{blk} {body}")
+        else:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def is_go(path):
+    return (path or "").endswith(".go")
+
+
 def split_diff(old_text, new_text):
     removed, added = [], []
     for ln in difflib.unified_diff(old_text.splitlines(), new_text.splitlines(), lineterm="", n=0):
@@ -281,7 +331,22 @@ def from_edit(name, inp):
             return []
         pairs.append((old, inp.get("content") or ""))
     out = []
+    if is_go(path) and name in ("Edit", "MultiEdit"):
+        # 고칠 조각만으로는 const ( 블록 안인지 모른다. 파일이 있으면 파일 전체에 고칠 것을 적용해 본다
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                whole_old = f.read()
+            whole_new = whole_old
+            for o, n in pairs:
+                if not o or o not in whole_new:
+                    raise ValueError
+                whole_new = whole_new.replace(o, n, 1)
+            return findings(*split_diff(go_flat(whole_old), go_flat(whole_new)), path)
+        except (OSError, ValueError):
+            pass
     for o, n in pairs:
+        if is_go(path):
+            o, n = go_flat(o), go_flat(n)
         out += findings(*split_diff(o, n), path)
     return out
 
@@ -350,10 +415,24 @@ def from_commit(cmd, cwd):
         return []
     out, path, removed, added = [], "", [], []
     whole = False   # 새 파일이나 지운 파일. 고친 것이 아니라 통째로 생기거나 없어진 것이라 보지 않는다
+    top = None
 
     def flush():
-        if path and not whole:
-            out.extend(findings(removed, added, path))
+        nonlocal top
+        if not path or whole:
+            return
+        if is_go(path):
+            try:
+                if top is None:
+                    top = git("rev-parse", "--show-toplevel").strip()
+                old = git("show", "HEAD:" + path)
+                with open(os.path.join(top, path), encoding="utf-8", errors="replace") as f:
+                    new = f.read()
+                out.extend(findings(*split_diff(go_flat(old), go_flat(new)), path))
+                return
+            except (OSError, subprocess.SubprocessError):
+                pass
+        out.extend(findings(removed, added, path))
 
     for ln in diff.splitlines():
         if ln.startswith("diff --git"):

@@ -230,6 +230,38 @@ expect pass "이름에 default- 가 든 코드 파일은 설정 파일이 아님
 bash_desc() { "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[2],"description":sys.argv[3]},"cwd":sys.argv[1]},ensure_ascii=False))' "$1" "$2" "$3"; }
 check ask "확인 창에 Claude 가 적은 설명 칸이 보임" "$(bash_desc "$R" 'git commit -qam x' 'harvest 를 꺼서 교차 서브넷 MAC 수집이 멈춤')" "Claude 설명: harvest 를 꺼서"
 
+echo "== Go 블록·시간, Spring 설정, 따옴표 없는 문자열"
+expect ask  "Go 시간 상수"                         "$(edit app/client.go 'const DialTimeout = 30 * time.Second' 'const DialTimeout = 5 * time.Second')"
+expect ask  "Go 타입 붙은 상수"                    "$(edit app/client.go 'const DialTimeout time.Duration = 30' 'const DialTimeout time.Duration = 5')"
+expect ask  "Go var 블록 조각 안 스위치"            "$(edit app/scan.go 'var (
+	enableHarvest = true
+)' 'var (
+	enableHarvest = false
+)')"
+expect pass "Go 곱셈 띄어쓰기만 바뀜"              "$(edit app/client.go 'const DialTimeout = 30*time.Second' 'const DialTimeout = 30 * time.Second')"
+expect pass "Go 함수 안 대입"                       "$(edit app/client.go 'func f() {
+	count = 3
+}' 'func f() {
+	count = 0
+}')"
+GO="$TMPD/go/app/client.go"; mkdir -p "$TMPD/go/app"
+printf 'package app\n\nconst (\n\tDialTimeout = 30\n\tname        = "x"\n)\n\nfunc f() {\n\tcount := 0\n\tcount = 3\n\t_ = count\n}\n' > "$GO"
+expect ask  "Go const 블록 안 상수 (조각에 블록 머리 없음, 파일로 판단)" "$(edit "$GO" '	DialTimeout = 30' '	DialTimeout = 5')"
+expect pass "Go 함수 안 대입 (파일로 판단)"                           "$(edit "$GO" '	count = 3' '	count = 0')"
+G="$TMPD/gorepo"; mkdir -p "$G"; git -C "$G" init -q; cp "$GO" "$G/client.go"
+git -C "$G" add -A && git -C "$G" -c user.email=t@t -c user.name=t commit -qm init
+sed -i 's/DialTimeout = 30/DialTimeout = 5/' "$G/client.go"
+expect ask  "Go const 블록 안 상수를 커밋"          "$(bash_in "$G" 'git commit -qam x')"
+git -C "$G" checkout -q -- client.go; sed -i 's/count = 3/count = 0/' "$G/client.go"
+expect pass "Go 함수 안 대입을 커밋"                "$(bash_in "$G" 'git commit -qam x')"
+expect ask  "Spring application.properties"        "$(edit src/main/resources/application.properties 'server.port=8080' 'server.port=9090')"
+expect ask  "Spring application.yml 들여쓴 값"      "$(edit src/main/resources/application.yml '  port: 8080' '  port: 9090')"
+expect ask  "yaml 따옴표 없는 mode"                 "$(edit app/settings.yaml 'mode: aggressive' 'mode: safe')"
+expect ask  "yaml 따옴표 없는 log_level"            "$(edit deploy/config.yaml 'log_level: debug' 'log_level: error')"
+expect ask  ".env 따옴표 없는 문자열"               "$(edit app/.env 'SCAN_MODE=full' 'SCAN_MODE=light')"
+expect pass "yaml 이름 문자열은 안 봄"              "$(edit app/settings.yaml 'name: myapp' 'name: yourapp')"
+expect pass "Python 코드의 다른 변수 대입은 안 봄"   "$(edit app/client.py 'LOG_MODE = fast' 'LOG_MODE = safe')"
+
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
 expect pass "JSON 이 아님" "not json"
