@@ -52,8 +52,23 @@ printf '%s' "$out" | grep -q 'T3st' && bad "비밀번호가 출력에 남음" ||
 
 echo "== 접속 실패 진단"
 # 나가는 경로가 막힌 것은 우회 재시도 대상이라 진단이 붙는다
-out=$(env VH_HOST=192.0.2.1 VH_TO=6 "$S/ssh-run.sh" T 'echo x' 2>&1)
-printf '%s' "$out" | grep -q '\[진단\]' && ok || bad "접속 불가인데 진단이 안 붙음"
+# 문서용 예약 대역(TEST-NET) 중 이 PC 가 직접 붙어 있지 않은 주소를 쓴다. 도커 네트워크가 192.0.2.0/24 를 쓰면
+# 192.0.2.1 이 이 PC 자신의 주소가 되어 sshd 에 닿고 "Permission denied" 로 끝나 진단이 안 붙었다 (2026-12-08).
+# ip 가 있으면 이 PC 의 주소와 같은 /24 에 든 것은 건너뛴다. 없으면(Windows·mac) 192.0.2.1 을 그대로 쓴다.
+# "via" 로 가르지 않는다. 기본 경로가 WireGuard(wg0) 면 via 없이 나가서 세 주소가 다 건너뛰어졌다.
+UNREACH=192.0.2.1
+if command -v ip >/dev/null 2>&1; then
+  UNREACH=""
+  for a in 192.0.2.1 198.51.100.1 203.0.113.1; do
+    ip -4 -o addr show 2>/dev/null | grep -q " inet ${a%.*}\." || { UNREACH=$a; break; }
+  done
+fi
+if [ -n "$UNREACH" ]; then
+  out=$(env VH_HOST="$UNREACH" VH_TO=6 "$S/ssh-run.sh" T 'echo x' 2>&1)
+  printf '%s' "$out" | grep -q '\[진단\]' && ok || bad "접속 불가인데 진단이 안 붙음 ($UNREACH)"
+else
+  skip "예약 대역 세 곳이 모두 이 PC 에 붙어 있어 접속 불가 진단 1건"
+fi
 # refused 는 이미 상대에 닿은 것이라 우회해도 소용없다. 진단이 붙으면 안 된다
 out=$(env VH_HOST=127.0.0.1 VH_PORT=1 VH_TO=6 "$S/ssh-run.sh" T 'echo x' 2>&1)
 printf '%s' "$out" | grep -q '진단' && bad "refused 인데 진단이 붙음" || ok
