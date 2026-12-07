@@ -34,6 +34,26 @@ ASK = re.compile(
     r"|주시면\s*(바로|그대로|진행|이어)"
     r"|(?m:^\s*-?\s*b\.\s)"
 )
+# 같은 문장 안에 이런 말이 있으면 "말씀해 주시면" 은 지금 답을 기다리는 말이 아니라 나중을 위한 안내다
+# ("12-13 이후 그날 말씀해 주시면 재겠습니다" 를 답 기다림으로 막았다, 2026-12-08). "까요?" 는 늘 묻는 말이라 보지 않는다
+# "다음에" 는 넣지 않는다. "다음에 무엇을 할지 말씀해 주시면" 은 지금 묻는 말이다
+LATER = re.compile(r"나중에|그날|그때|언제든|필요하면|필요할\s*때|원하시면|이후에|뒤에라도")
+SENT_END = re.compile(r"[.?!]\s|다\.|\n")
+
+
+def real_ask(text):
+    for m in ASK.finditer(text):
+        if m.group().startswith("까요"):
+            return True
+        start = 0
+        for e in SENT_END.finditer(text, 0, m.start()):
+            start = e.end()
+        if LATER.search(text[start:m.start()]):
+            continue
+        return True
+    return False
+
+
 WAIT_LINE = re.compile(r"^대기\s*중\s*:")
 # `대기 중:` 줄이 사용자 답을 기다리는 말이면 백그라운드 작업이 남아 있어도 시각을 요구하지 않는다.
 # "대기 중: 1·2 중 어느 쪽으로 할지" 에 끝날 시각을 붙이라고 막으면 붙일 것이 없다.
@@ -138,7 +158,7 @@ def main():
     if not text.strip():
         return
     has_wait = bool(WAIT_LINE.match(last_line(text)))
-    asks = bool(ASK.search(strip_code(text)[-TAIL_CHARS:]))
+    asks = real_ask(strip_code(text)[-TAIL_CHARS:])
     bg = data.get("background_tasks")
     waiting_bg = isinstance(bg, list) and len(bg) > 0
     if not (asks or waiting_bg):
