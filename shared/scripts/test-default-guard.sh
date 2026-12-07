@@ -56,7 +56,9 @@ expect ask  "대체값 뒤에 연산이 붙음"             "$(edit app/client.p
 out=$(edit app/client.py 'TIMEOUT = 40' 'TIMEOUT = float(os.environ.get("T") or 5)' | "$PY" "$HOOK")
 printf '%s' "$out" | grep -qF '40 → float(os.environ.get(\"T\") or 5)' && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  식으로 바뀐 값이 새 식으로 안 보임: $(printf '%s' "$out" | cut -c1-200)"; }
 expect ask  "파이썬 설정의 // 나눗셈으로 값 바꿈"  "$(edit app/config.py 'RATE = 100' 'RATE = 100 // 10')"
+expect ask  "식이던 값을 리터럴로 바꿈"           "$(edit app/client.py 'TIMEOUT = float(os.environ.get("T") or 40)' 'TIMEOUT = 5')"
 echo "== Edit: 결함 수정·코드·문서"
+expect pass "식을 풀어 대체값과 같은 리터럴로"     "$(edit app/client.py 'TIMEOUT = float(os.environ.get("T") or 40)' 'TIMEOUT = 40')"
 expect pass "Go 상수 뒤 // 주석만 바꿈"            "$(edit app/client.go 'const DialTimeout = 30 // 초' 'const DialTimeout = 30 // 접속 제한 시간(초)')"
 expect pass "환경변수로 감싸고 대체값은 그대로"    "$(edit app/client.py 'JUDGE_TIMEOUT = 40' 'JUDGE_TIMEOUT = float(os.environ.get("T") or 40)')"
 expect pass "설정 값을 env 로 감싸고 그대로"       "$(edit app/config.py '    "timeout": 30,' '    "timeout": int(env("T", 30)),')"

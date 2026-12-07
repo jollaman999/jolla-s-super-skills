@@ -133,31 +133,45 @@ def watched(key, old, new, path):
     return bool(BOOL.match(old or "")) or bool(BOOL.match(new or ""))
 
 
+def kept_fallback(lit, expr):
+    """리터럴 lit 이 식 끝의 대체값 자리(or 40, get("X", 40), default=40)에 있으면 True: 기본값은 그대로다.
+    40 * 1000 처럼 식 안에 섞인 것은 값이 바뀔 수 있어 False"""
+    o = re.escape(lit)
+    return bool(re.search(r"\bor\s+" + o + r"\s*\)*$", expr) or re.search(r"(?:,|\bdefault\s*=)\s*" + o + r"\s*\)+$", expr))
+
+
+def clip(expr):
+    return expr if len(expr) <= 60 else expr[:57] + "..."
+
+
 def findings(removed, added, path):
     """지운 줄과 넣은 줄에서 바뀐 기본값·스위치를 찾는다. 항목: path, key, old, new(None=지움), note(주석·help), flag"""
     found = []
     if SKIP_FILE.search(path or ""):
         return found
     r, a = kv_pairs(removed, path), kv_pairs(added, path)
-    a_expr = kv_pairs(added, path, literal_only=False)
+    r_expr, a_expr = kv_pairs(removed, path, literal_only=False), kv_pairs(added, path, literal_only=False)
     for k, (old, note) in r.items():
         new = a.get(k, (None, ""))[0]
         if new is None and k in a_expr:
-            # 지운 게 아니라 식으로 감쌈: X = 40 -> X = float(os.environ.get("X") or 40).
-            # 옛 값이 식 끝의 대체값 자리(or 40, get("X", 40), default=40)에 있으면 기본값이 안 바뀐 것이다.
-            # 그 밖(40 * 1000 처럼 식 안에 섞임)은 값이 바뀔 수 있으니 바뀐 식을 보여 준다
+            # 지운 게 아니라 식으로 감쌈: X = 40 -> X = float(os.environ.get("X") or 40). 대체값이 그대로면 안 바뀐 것
             expr, note2 = a_expr[k]
-            o = re.escape(old)
-            if re.search(r"\bor\s+" + o + r"\s*\)*$", expr) or re.search(r"(?:,|\bdefault\s*=)\s*" + o + r"\s*\)+$", expr):
+            if kept_fallback(old, expr):
                 continue
             if watched(k, old, "", path):
-                found.append(dict(path=path, key=k, old=old, new=expr if len(expr) <= 60 else expr[:57] + "...",
-                                  note=note or note2, flag=False))
+                found.append(dict(path=path, key=k, old=old, new=clip(expr), note=note or note2, flag=False))
         elif new is None:
             if watched(k, old, "", path):
                 found.append(dict(path=path, key=k, old=old, new=None, note=note, flag=False))
         elif new != old and watched(k, old, new, path):
             found.append(dict(path=path, key=k, old=old, new=new, note=note or a[k][1], flag=False))
+    for k, (new, note) in a.items():
+        # 반대로 식이던 값을 리터럴로: X = float(os.environ.get("X") or 40) -> X = 5
+        if k in r or k not in r_expr:
+            continue
+        expr, note2 = r_expr[k]
+        if not kept_fallback(new, expr) and watched(k, "", new, path):
+            found.append(dict(path=path, key=k, old=clip(expr), new=new, note=note or note2, flag=False))
     rf, af = flag_pairs(removed), flag_pairs(added)
     for k, (old, note) in rf.items():
         new = af.get(k, (None, ""))[0]
