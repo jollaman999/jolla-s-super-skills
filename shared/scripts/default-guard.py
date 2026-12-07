@@ -81,8 +81,8 @@ def strip_comment(v):
     return v.strip().rstrip(",;").strip()
 
 
-def kv_pairs(lines, path):
-    """설정 파일의 key=값, 그 밖의 파일은 들여쓰기 없는 최상위 상수만. 값은 리터럴만."""
+def kv_pairs(lines, path, literal_only=True):
+    """설정 파일의 key=값, 그 밖의 파일은 들여쓰기 없는 최상위 상수만. 값은 리터럴만 (literal_only=False 면 식도)."""
     conf = bool(CONFIG_FILE.search(os.path.basename(path or "")))
     out = {}
     for ln in lines:
@@ -94,7 +94,7 @@ def kv_pairs(lines, path):
         key, val = m.group(1), strip_comment(m.group(2))
         if not conf and (ln[:1].isspace() or "." in key):
             continue
-        if not LITERAL.match(val):
+        if literal_only and not LITERAL.match(val):
             continue
         out[key] = (val, comment_of(ln))
     return out
@@ -128,9 +128,21 @@ def findings(removed, added, path):
     if SKIP_FILE.search(path or ""):
         return found
     r, a = kv_pairs(removed, path), kv_pairs(added, path)
+    a_expr = kv_pairs(added, path, literal_only=False)
     for k, (old, note) in r.items():
         new = a.get(k, (None, ""))[0]
-        if new is None:
+        if new is None and k in a_expr:
+            # 지운 게 아니라 식으로 감쌈: X = 40 -> X = float(os.environ.get("X") or 40).
+            # 옛 값이 식 끝의 대체값 자리(or 40, get("X", 40), default=40)에 있으면 기본값이 안 바뀐 것이다.
+            # 그 밖(40 * 1000 처럼 식 안에 섞임)은 값이 바뀔 수 있으니 바뀐 식을 보여 준다
+            expr, note2 = a_expr[k]
+            o = re.escape(old)
+            if re.search(r"\bor\s+" + o + r"\s*\)*$", expr) or re.search(r"(?:,|\bdefault\s*=)\s*" + o + r"\s*\)+$", expr):
+                continue
+            if watched(k, old, "", path):
+                found.append(dict(path=path, key=k, old=old, new=expr if len(expr) <= 60 else expr[:57] + "...",
+                                  note=note or note2, flag=False))
+        elif new is None:
             if watched(k, old, "", path):
                 found.append(dict(path=path, key=k, old=old, new=None, note=note, flag=False))
         elif new != old and watched(k, old, new, path):

@@ -49,7 +49,16 @@ expect ask  "argparse 플래그를 opt-in 으로 뒤집기" "$(edit app/main.py 
 expect ask  "Go 플래그 기본값"                  "$(edit cmd/main.go '	rate := flag.Int("rate", 20000, "packets per second")' '	rate := flag.Int("rate", 2000, "packets per second")')"
 expect ask  "설정 key 지우기"                   "$(edit app/config.py '    "retries": 3,
     "verbose": False,' '    "verbose": False,')"
+expect ask  "상수를 식으로 감싸며 값도 바꿈"      "$(edit app/client.py 'TIMEOUT = 40' 'TIMEOUT = float(os.environ.get("T") or 5)')"
+expect ask  "스위치를 식으로 바꿈"               "$(edit app/client.py 'ENABLE_CACHE = True' 'ENABLE_CACHE = os.environ.get("C") == "1"')"
+expect ask  "옛 값이 식 안에 섞임"               "$(edit app/client.py 'TIMEOUT = 40' 'TIMEOUT = 40 * 1000')"
+expect ask  "대체값 뒤에 연산이 붙음"             "$(edit app/client.py 'TIMEOUT = 40' 'TIMEOUT = int(os.environ.get("T", 40)) * 2')"
+out=$(edit app/client.py 'TIMEOUT = 40' 'TIMEOUT = float(os.environ.get("T") or 5)' | "$PY" "$HOOK")
+printf '%s' "$out" | grep -qF '40 → float(os.environ.get(\"T\") or 5)' && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  식으로 바뀐 값이 새 식으로 안 보임: $(printf '%s' "$out" | cut -c1-200)"; }
 echo "== Edit: 결함 수정·코드·문서"
+expect pass "환경변수로 감싸고 대체값은 그대로"    "$(edit app/client.py 'JUDGE_TIMEOUT = 40' 'JUDGE_TIMEOUT = float(os.environ.get("T") or 40)')"
+expect pass "설정 값을 env 로 감싸고 그대로"       "$(edit app/config.py '    "timeout": 30,' '    "timeout": int(env("T", 30)),')"
+expect pass "default= 로 감싸고 그대로"           "$(edit app/config.py '    "timeout": 30,' '    "timeout": env.int("T", default=30),')"
 expect pass "자원 정리 추가"                    "$(edit app/probe.py '        except OSError:
             continue' '        except OSError:
             s.close()
