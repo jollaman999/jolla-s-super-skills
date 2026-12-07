@@ -262,6 +262,21 @@ expect ask  ".env 따옴표 없는 문자열"               "$(edit app/.env 'SC
 expect pass "yaml 이름 문자열은 안 봄"              "$(edit app/settings.yaml 'name: myapp' 'name: yourapp')"
 expect pass "Python 코드의 다른 변수 대입은 안 봄"   "$(edit app/client.py 'LOG_MODE = fast' 'LOG_MODE = safe')"
 
+expect ask  "Spring ddl-auto"                      "$(edit src/main/resources/application-prod.yml '    ddl-auto: update' '    ddl-auto: none')"
+expect ask  "Spring profiles.active"               "$(edit src/main/resources/application.yml '    active: dev' '    active: prod')"
+expect ask  "Helm values 의 들여쓴 값"              "$(edit chart/values.yaml '  replicas: 3' '  replicas: 1')"
+expect ask  "tls 최소 버전"                         "$(edit deploy/config.yaml 'tls_min_version: 1.2' 'tls_min_version: 1.0')"
+expect pass "설정 파일의 version"                   "$(edit src/main/resources/application.yml '  version: 1.2.0' '  version: 1.3.0')"
+expect pass "설정 파일의 자격 증명"                  "$(edit src/main/resources/application.yml '    username: alice' '    username: bob')"
+expect pass "설정 파일의 클래스 이름"                "$(edit src/main/resources/application.yml '  class: com.a.B' '  class: com.a.C')"
+expect ask  "Python 클래스 기본값 (조각)"            "$(edit app/scanner.py 'class Opts:
+    timeout: int = 30' 'class Opts:
+    timeout: int = 5')"
+PYF="$TMPD/py/scanner.py"; mkdir -p "$TMPD/py"
+printf 'class Opts:\n    harvest: bool = True\n\n    def run(self):\n        timeout = 30\n        return timeout\n' > "$PYF"
+expect ask  "Python 클래스 기본값 (파일로 판단)"      "$(edit "$PYF" '    harvest: bool = True' '    harvest: bool = False')"
+expect pass "Python 메서드 안 대입 (파일로 판단)"     "$(edit "$PYF" '        timeout = 30' '        timeout = 5')"
+
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
 expect pass "JSON 이 아님" "not json"

@@ -62,14 +62,27 @@ COMPOSE_FILE = re.compile(r"^(?:docker-)?compose(?:[._-][\w-]+)*\.ya?ml$", re.I)
 COMPOSE_NOT_DEFAULT = {"test", "entrypoint", "command", "version"}
 
 
-# Spring 설정. 이름에 config·settings 가 없다
-APP_CONF_FILE = re.compile(r"^(?:application|bootstrap)(?:[-_.][\w-]+)*\.(?:ya?ml|properties)$", re.I)
+# Spring 설정과 Helm values. 이름에 config·settings 가 없다
+APP_CONF_FILE = re.compile(r"^(?:application|bootstrap)(?:[-_.][\w-]+)*\.(?:ya?ml|properties)$|^values(?:[-_.][\w-]+)*\.ya?ml$", re.I)
 # 따옴표 없는 문자열이 값인 파일. 코드 파일에서 따옴표 없는 낱말은 값이 아니라 다른 변수다
 PLAIN_CONF = re.compile(r"\.(?:ya?ml|env|properties|ini|cfg|conf)$|(?:^|/)\.env(?:\.[\w-]+)?$", re.I)
 BARE = re.compile(r"^[A-Za-z_][\w.-]*$")
 # 따옴표 없는 문자열은 이런 키일 때만 본다. 이름·경로·주소 같은 문자열까지 보면 설정 파일을 고칠 때마다 묻는다
+# 키를 가리지 않고 보면 이름·클래스·자격 증명 변경이 쏟아진다 (이 PC repo 커밋 1,312개에서 새로 걸린 295개가 거의 그랬다)
 MODE_KEY = re.compile(r"mode|level|strategy|policy|profile|backend|driver|engine|protocol|scheme|method|algorithm|"
-                      r"cipher|ssl|tls|auth|verify|secure|cache|debug|scan", re.I)
+                      r"cipher|ssl|tls|auth|verify|secure|cache|debug|scan|ddl|schema|initiali[sz]|store|active|"
+                      r"auto|restart|isolation|propagation|dialect|order|sort", re.I)
+
+
+# 동작이 아니라 이름·표시용·자격 증명인 키 (마지막 . 마디로 본다). version 은 tls·protocol 이 붙으면 동작이라 남긴다
+# 자격 증명·식별자도 기능 기본값이 아니다
+LABEL_KEY = re.compile(r"^(?:version|name|title|description|desc|label|prefix|suffix|display-?name|author|email|"
+                       r"user(?:-?name)?|password|passwd|secret|token|key|id|instance-?(?:id|name)|container_name)$", re.I)
+
+
+def label_key(key):
+    last = re.split(r"[.]", key)[-1]
+    return bool(LABEL_KEY.match(last)) and not re.search(r"tls|ssl|protocol|min|max", key, re.I)
 
 
 def is_config(path):
@@ -136,6 +149,8 @@ def kv_pairs(lines, path, literal_only=True):
         if not conf and (ln[:1].isspace() or "." in key):
             continue
         if compose and key in COMPOSE_NOT_DEFAULT:
+            continue
+        if label_key(key):
             continue
         if literal_only and not LITERAL.match(val):
             # yaml·.env 의 mode: aggressive 처럼 따옴표 없는 문자열은 동작을 정하는 키일 때만 값으로 본다
@@ -298,8 +313,36 @@ def go_flat(text):
     return "\n".join(out)
 
 
-def is_go(path):
-    return (path or "").endswith(".go")
+PY_CLASS = re.compile(r"^class\s+\w+.*:\s*(?:#.*)?$")
+PY_ATTR = re.compile(r"^( {4}|\t)([A-Za-z_]\w*\s*(?::\s*[^=]+?)?\s*=(?!=).*)$")
+
+
+def py_flat(text):
+    """Python 최상위 class 바로 안의 속성(timeout: int = 30, ENABLED = True)을 들여쓰기 없이 편다.
+    dataclass·pydantic 설정 클래스의 기본값이 여기 있다. 메서드 안(두 단계 들여쓰기)은 그대로 둔다"""
+    out, in_class = [], False
+    for ln in text.splitlines():
+        if ln and not ln[0].isspace():
+            in_class = bool(PY_CLASS.match(ln))
+            out.append(ln)
+            continue
+        m = PY_ATTR.match(ln) if in_class else None
+        out.append(m.group(2) if m else ln)
+    return "\n".join(out)
+
+
+def flat(path, text):
+    """파일 전체를 보고 블록 안 기본값을 최상위 꼴로 편다. Go 의 const·var 블록, Python 클래스 속성"""
+    if (path or "").endswith(".go"):
+        return go_flat(text)
+    if (path or "").endswith((".py", ".pyi")):
+        return py_flat(text)
+    return text
+
+
+def needs_flat(path):
+    """파일 전체를 펴서 봐야 하는 파일"""
+    return (path or "").endswith((".go", ".py", ".pyi"))
 
 
 def split_diff(old_text, new_text):
@@ -331,8 +374,8 @@ def from_edit(name, inp):
             return []
         pairs.append((old, inp.get("content") or ""))
     out = []
-    if is_go(path) and name in ("Edit", "MultiEdit"):
-        # 고칠 조각만으로는 const ( 블록 안인지 모른다. 파일이 있으면 파일 전체에 고칠 것을 적용해 본다
+    if needs_flat(path) and name in ("Edit", "MultiEdit"):
+        # 고칠 조각만으로는 const ( 블록·class 안인지 모른다. 파일이 있으면 파일 전체에 고칠 것을 적용해 본다
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 whole_old = f.read()
@@ -341,12 +384,12 @@ def from_edit(name, inp):
                 if not o or o not in whole_new:
                     raise ValueError
                 whole_new = whole_new.replace(o, n, 1)
-            return findings(*split_diff(go_flat(whole_old), go_flat(whole_new)), path)
+            return findings(*split_diff(flat(path, whole_old), flat(path, whole_new)), path)
         except (OSError, ValueError):
             pass
     for o, n in pairs:
-        if is_go(path):
-            o, n = go_flat(o), go_flat(n)
+        if needs_flat(path):
+            o, n = flat(path, o), flat(path, n)
         out += findings(*split_diff(o, n), path)
     return out
 
@@ -421,14 +464,14 @@ def from_commit(cmd, cwd):
         nonlocal top
         if not path or whole:
             return
-        if is_go(path):
+        if needs_flat(path):
             try:
                 if top is None:
                     top = git("rev-parse", "--show-toplevel").strip()
                 old = git("show", "HEAD:" + path)
                 with open(os.path.join(top, path), encoding="utf-8", errors="replace") as f:
                     new = f.read()
-                out.extend(findings(*split_diff(go_flat(old), go_flat(new)), path))
+                out.extend(findings(*split_diff(flat(path, old), flat(path, new)), path))
                 return
             except (OSError, subprocess.SubprocessError):
                 pass

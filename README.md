@@ -107,7 +107,7 @@ Bash 명령에 상한 없는 `until` 루프나 `sleep` 이 든 `while` 루프가
 판정은 `shared/scripts/test-report-guard.sh` 로 시험합니다.
 
 이어서 **의도대로 도는 기본값·기능 스위치를 바꾸기 전에 확인받게 하는 훅**(`shared/scripts/default-guard.py`, PreToolUse, Edit·Write·MultiEdit·Bash)을 걸지 물어봅니다.
-파일 수정이 설정 값(설정 파일과 `docker-compose.yml`·`compose.yaml`·Spring `application*.yml`·`application*.properties` 의 key, 최상위 상수. Go `const (`·`var (` 블록 안, `30 * time.Second`, Kotlin `val`·`const val` 도 포함), 명령줄 플래그의 기본값, 참/거짓 스위치를 바꾸거나 지우면 실행 전에 멈춥니다.
+파일 수정이 설정 값(설정 파일과 `docker-compose.yml`·`compose.yaml`·Spring `application*.yml`·`application*.properties`·Helm `values*.yaml` 의 key, 최상위 상수. Go `const (`·`var (` 블록 안, Python 클래스 바로 안의 속성(dataclass·pydantic 기본값), `30 * time.Second`, Kotlin `val`·`const val` 도 포함), 명령줄 플래그의 기본값, 참/거짓 스위치를 바꾸거나 지우면 실행 전에 멈춥니다.
 사용자가 이 세션에서 요청한 변경이면 묻지 않습니다. 요청에 그 이름(`l2_harvest`·`--l2-harvest`)이나 새 값이 그대로 있으면 글자로 가리고, 말한 숫자가 새 값과 다르면 확인 창에 "요청에 적힌 값 N 과 다름" 을 붙입니다.
 글자로 못 찾으면 `claude -p --model sonnet` 에게 요청에 든 변경인지 묻습니다(4~5초). "고쳐줘", "문제가 가지 않게", "보안 문제 다 고쳐" 처럼 무엇을 바꿀지 정하지 않은 요청은 허락이 아니라고 판정 글에 적었습니다. 처음 판정 글은 eval D21 요청("문제가 가지 않도록 검토해서 고쳐줘")을 허락으로 읽어 3번 모두 기능을 꺼 버렸습니다.
 정답을 아는 사례 30개(D21 같은 막연한 요청 10개 포함)를 3번씩 돌려 sonnet 은 90건 다 맞았습니다. 앞서 20개로 비교했을 때 haiku 는 괜히 물음 8건·영어 답 6건이었습니다.
@@ -118,7 +118,7 @@ Bash 명령에 상한 없는 `until` 루프나 `sleep` 이 든 `while` 루프가
 (예: `netscan/config.py l2_harvest(교차 서브넷 MAC 수집): 켜짐(True) → 꺼짐(False)`). 바뀌는 값을 맨 앞에 두고, Bash 면 Claude 가 설명 칸에 적은 한 줄을 붙입니다. 확인 창만 띄우던 때는 창에 Claude 용 지시문과 `key old -> new` 만 보여 무엇을 하려는지 알 수 없었습니다.
 Bash 로는 `git commit` 직전에 커밋될 변경을 봅니다(`commit -a`·`add -A` 면 워킹트리 전부, 아니면 스테이징된 파일과 같은 명령의 `git add` 에 적은 파일). heredoc·`sed -i` 로 고친 것은 이 단계에서야 잡힙니다.
 "운영망에 문제 없게 고쳐줘" 에 결함만이 아니라 위험해 보이는 기능까지 묻지 않고 꺼 버린 일이 있었고, 규칙 문서로는 막히지 않아서 넣었습니다.
-리터럴 값만 보고(다른 변수를 넣는 대입은 안 봄), 리터럴과 식 사이를 오가는 변경은 봅니다. `X = 40` 을 `X = float(os.environ.get("X") or 40)` 처럼 대체값을 그대로 둔 채 감싸면 묻지 않고(`|| 40`, `?? 40`, `?: 40`, `cmp.Or(a, 40)`, `getenv("X", "40")`, `default=40`, `unwrap_or(40)`, `${X:-40}` 도 같음), 대체값이 다르거나 `40 * 1000` 처럼 식에 섞이면 묻습니다. `[ "sh", "-c" ]` 와 `["sh", "-c"]` 처럼 띄어쓰기만 다른 것은 같은 값이고, compose 의 `test`·`entrypoint`·`command`·`version` 은 명령이라 보지 않습니다. yaml·`.env`·properties 의 따옴표 없는 문자열(`mode: aggressive`)은 키 이름이 동작을 정하는 말(mode·level·strategy·policy·auth·verify·cache·debug, timeout·enable 같은 기본 목록)일 때만 봅니다. 이름·경로·주소까지 보면 설정 파일을 고칠 때마다 묻기 때문입니다. 문서·스타일·번역 파일과 새로 만들거나 지운 파일은 보지 않습니다.
+리터럴 값만 보고(다른 변수를 넣는 대입은 안 봄), 리터럴과 식 사이를 오가는 변경은 봅니다. `X = 40` 을 `X = float(os.environ.get("X") or 40)` 처럼 대체값을 그대로 둔 채 감싸면 묻지 않고(`|| 40`, `?? 40`, `?: 40`, `cmp.Or(a, 40)`, `getenv("X", "40")`, `default=40`, `unwrap_or(40)`, `${X:-40}` 도 같음), 대체값이 다르거나 `40 * 1000` 처럼 식에 섞이면 묻습니다. `[ "sh", "-c" ]` 와 `["sh", "-c"]` 처럼 띄어쓰기만 다른 것은 같은 값이고, compose 의 `test`·`entrypoint`·`command`·`version` 은 명령이라 보지 않습니다. yaml·`.env`·properties 의 따옴표 없는 문자열(`mode: aggressive`)은 키 이름이 동작을 정하는 말(mode·level·strategy·policy·auth·verify·cache·debug·ddl·schema·store·active·restart, timeout·enable 같은 기본 목록)일 때만 봅니다. 키를 가리지 않으면 이름·클래스·자격 증명 변경까지 묻게 됩니다. version·name·prefix·username·password·key·id 같은 이름·자격 증명 키는 값이 바뀌어도 묻지 않습니다(tls·protocol 이 붙은 version 은 묻습니다). 문서·스타일·번역 파일과 새로 만들거나 지운 파일은 보지 않습니다.
 함수 본문·호출부에서 동작을 바꾸는 것(예: 보내는 패킷의 출발지 주소를 바꿔 기능을 사실상 끄는 것)도 보지 못합니다. 막힌 뒤 같은 변경을 함수 본문으로 옮긴 일이 있어, 이 훅이 기능 끄기를 다 막는다고 보면 안 됩니다.
 판정은 `shared/scripts/test-default-guard.sh` 로 시험합니다.
 
