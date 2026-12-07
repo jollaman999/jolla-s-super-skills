@@ -571,8 +571,10 @@ PS1EOF
 
 # --- 훅만 맞추기 (--refresh-hooks) ---
 # 자동 업데이트(self-update.sh)가 repo 를 당긴 뒤 부른다. 설치는 다시 하지 않는다.
-# 걸린 훅은 지금 판의 명령으로 고쳐 쓴다. 물어볼 화면이 없으므로 새 훅은 "새 훅:" 줄로 알리기만 하고,
-# 알린 훅은 hook-asked= 로 남겨 다시 알리지 않는다. 거는 것은 사용자가 정한다(install.sh --hook <이름>).
+# 걸린 훅은 지금 판의 명령으로 고쳐 쓴다. 물어볼 화면이 없으므로 새 훅은 "새 훅:" 줄로 알리기만 한다.
+# hook-asked= 는 여기서 찍지 않는다. 이 줄은 자동 업데이트가 뒤에서 받아 쌓아 두었다가 다음 세션 시작 때 화면에 내는데,
+# 여기서 찍으면 화면에 나가기 전에 "알렸음" 이 되어, 긴 세션 동안 못 보고 지나가면 다시는 안 알렸다 (2026-12 다른 PC).
+# 화면에 낸 쪽(self-update.sh)이 그때 찍는다. 거는 것은 사용자가 정한다(install.sh --hook <이름>).
 if [ "$REFRESH" -eq 1 ]; then
   [ -f "$MANIFEST" ] || { echo "설치 기록이 없습니다: $MANIFEST" >&2; exit 2; }
   SET="$DEST/settings.json"
@@ -587,7 +589,6 @@ if [ "$REFRESH" -eq 1 ]; then
       case $? in 0) say "고쳐 씀: $HI_TITLE($_h)" ;; 10) : ;; *) say "못 고쳐 씀: $HI_TITLE($_h)" ;; esac
     elif [ -n "$PY" ] && ! hook_asked "$_h"; then
       say "새 훅: $_h|$HI_TITLE|$HI_WHAT"
-      echo "hook-asked=$_h" >> "$MANIFEST"
     fi
   done
   wrap_statusline

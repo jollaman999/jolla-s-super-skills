@@ -91,9 +91,25 @@ HOOK=0
 HOOK_MSG=""
 
 # 알림 한 줄. --quiet 이어도 낸다. 뒤에서 돌 때는 화면이 없으므로 다음 세션 시작이 낼 수 있게 pending 에도 덧붙인다.
+# 뒤에서 돌 때는 같은 줄을 두 번 쌓지 않는다. 새 훅 알림은 화면에 나갈 때까지 업데이트마다 다시 오기 때문이다.
+# 앞에서 낼 때(화면에 나감) 새 훅 알림이면 그 훅을 "알렸음"(hook-asked=)으로 찍는다.
 emit() {
-  [ -n "$BG" ] && printf '%s\n' "$*" >> "$PENDING"
+  if [ -n "$BG" ]; then
+    grep -qxF -- "$*" "$PENDING" 2>/dev/null || printf '%s\n' "$*" >> "$PENDING"
+  else
+    mark_shown "$*"
+  fi
   if [ "$HOOK" -eq 1 ]; then HOOK_MSG="$HOOK_MSG$*"$'\n'; else printf '%s\n' "$*"; fi
+}
+
+# 화면에 낸 글에서 "새 훅이 생겼습니다: 제목(이름)" 을 찾아 설치 기록에 hook-asked=이름 을 남긴다.
+# 다음 갱신부터는 install.sh 가 그 훅을 다시 알리지 않는다
+mark_shown() {
+  local name
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    grep -qxF "hook-asked=$name" "$MANIFEST" 2>/dev/null || echo "hook-asked=$name" >> "$MANIFEST"
+  done < <(printf '%s\n' "$1" | sed -n 's/^새 훅이 생겼습니다: [^(]*(\([a-z-]*\))\..*/\1/p')
 }
 
 # 표준 입력을 JSON 문자열 하나로 바꾼다. python 이 없는 Git Bash 에서도 돌게 awk 로 한다.
@@ -171,6 +187,7 @@ release_lock() { [ "$LOCKED" -eq 1 ] && [ "$HANDED" -eq 0 ] && rm -f "$LOCK"; }
 flush_pending() {
   [ -e "$PENDING" ] || return 0
   if [ "$HOOK" -eq 1 ]; then HOOK_MSG="$HOOK_MSG$(cat "$PENDING")"$'\n'; else cat "$PENDING"; fi
+  mark_shown "$(cat "$PENDING")"
   rm -f "$PENDING"
 }
 
@@ -203,7 +220,7 @@ reinstall_args() { # 기록과 같은 범위·방식
 }
 
 # 당긴 뒤 훅을 지금 판에 맞춘다 (install.sh --refresh-hooks). 화면에서 물을 수 없으니 새 훅은 알리기만 한다.
-# 알린 훅은 install.sh 가 설치 기록에 hook-asked= 로 남겨 다음부터는 알리지 않는다.
+# 알린 훅은 화면에 나간 때(emit 앞단, flush_pending) hook-asked= 로 남겨 다음부터는 알리지 않는다.
 refresh_hooks() {
   local out line name title what where
   if [ "$SCOPE" = project ]; then where="--project $(dirname "$CFG")"; else where="--global"; fi

@@ -143,6 +143,10 @@ sys.exit(0 if ok else 1)' <<<"$out" 2>/dev/null; then ok; else bad "훅 JSON 이
   printf '%s\n' "$msg" > "$T/cfg/.jolla-skills.pending"
   out=$(env -u CLAUDE_PROJECT_DIR "$SU" --quiet "$T/cfg" </dev/null)
   [ "$out" = "$msg" ] && ok || bad "훅 밖의 --quiet 는 평문이어야 하는데: $out"
+  printf '%s\n' "새 훅이 생겼습니다: 대기 중 줄 훅(report-guard). 하는 일: x. 걸지는 사용자가 정합니다." "다른 알림 (lang-guard)." > "$T/cfg/.jolla-skills.pending"
+  env -u CLAUDE_PROJECT_DIR "$SU" --quiet "$T/cfg" </dev/null >/dev/null
+  grep -qx 'hook-asked=report-guard' "$T/cfg/.jolla-skills.manifest" && ok || bad "쌓인 새 훅 알림을 내고도 hook-asked 를 안 찍음"
+  grep -q 'hook-asked=lang-guard' "$T/cfg/.jolla-skills.manifest" && bad "새 훅 알림이 아닌 줄로 hook-asked 를 찍음" || ok
 
   # 훅 명령은 install.sh 의 hook_cmd 그대로 돌린다. 훅 출력은 JSON 하나여야 Claude Code 가 읽는다.
   eval "$(sed -n '/^hook_cmd() {/,/^}/p' "$REPO/install.sh")"
@@ -207,11 +211,12 @@ sys.exit(0 if ok else 1)' 2>/dev/null
     && ok || bad "성공 뒤 다시 실패했는데 안 알림: $out"
   rm -r "$T"
 else
-  skip "python3 가 없어 self-update 훅 JSON 14건"
+  skip "python3 가 없어 self-update 훅 JSON 16건"
 fi
 
 echo "== install.sh 훅 맞추기 (--refresh-hooks)"
-# 자동 업데이트가 당긴 뒤 부른다. 걸린 훅은 지금 판으로 고쳐 쓰고, 새 훅은 한 번만 "새 훅:" 으로 알린다.
+# 자동 업데이트가 당긴 뒤 부른다. 걸린 훅은 지금 판으로 고쳐 쓰고, 새 훅은 "새 훅:" 으로 알린다.
+# "알렸음"(hook-asked=)은 여기서 안 찍는다. 화면에 낸 self-update.sh 가 찍는다. 그래서 화면에 나가기 전까지는 매번 알린다.
 if command -v python3 >/dev/null 2>&1; then
   T=$(mktemp -d)
   CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --yes --hook report-guard >/dev/null 2>&1
@@ -228,13 +233,17 @@ PYT
   printf '%s\n' "$out" | grep -qx '고쳐 씀: 대기 중 줄 훅(report-guard)' && ok || bad "걸린 훅을 고쳐 쓰지 않음: $out"
   [ "$(printf '%s\n' "$out" | grep -c '^새 훅: ')" -ge 1 ] && ok || bad "안 걸린 훅을 새 훅으로 안 알림: $out"
   printf '%s\n' "$out" | grep -q '^새 훅: report-guard' && bad "걸린 훅을 새 훅으로 알림: $out" || ok
+  grep -q '^hook-asked=' "$T/cfg/.jolla-skills.manifest" && bad "갱신이 화면에 내기 전에 hook-asked 를 찍음" || ok
   out=$(CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --refresh-hooks 2>&1)
-  [ -z "$out" ] && ok || bad "두 번째에도 알림이 나옴: $out"
+  [ "$(printf '%s\n' "$out" | grep -c '^새 훅: ')" -ge 1 ] && ok || bad "화면에 나가기 전인데 두 번째에 안 알림: $out"
+  echo "hook-asked=lang-guard" >> "$T/cfg/.jolla-skills.manifest"   # 화면에 나간 뒤를 흉내 낸다
+  out=$(CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --refresh-hooks 2>&1)
+  printf '%s\n' "$out" | grep -q '^새 훅: lang-guard' && bad "알린 훅을 또 알림: $out" || ok
   CLAUDE_CONFIG_DIR="$T/cfg" "$REPO/install.sh" --global --yes >/dev/null 2>&1
-  grep -q '^hook-asked=' "$T/cfg/.jolla-skills.manifest" && ok || bad "다시 설치하니 hook-asked 기록이 사라짐"
+  grep -qx 'hook-asked=lang-guard' "$T/cfg/.jolla-skills.manifest" && ok || bad "다시 설치하니 hook-asked 기록이 사라짐"
   rm -r "$T"
 else
-  skip "python3 가 없어 훅 맞추기 5건"
+  skip "python3 가 없어 훅 맞추기 7건"
 fi
 
 echo "== 나머지 스크립트"
