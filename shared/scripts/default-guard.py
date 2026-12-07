@@ -69,21 +69,32 @@ LITERAL = re.compile(r"""^(?:-?\d[\w.:]*|true|false|True|False|None|nil|null|on|
 SKIP_FILE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|css|scss|less|html?|svg|lock|sum)$|(?:^|/)(?:lang|langs|locales?|i18n|translations?)/", re.I)
 
 
-def comment_of(ln):
+# 주석이 # 뿐인 파일. 여기서 // 는 나눗셈(100 // 10)이라 주석으로 떼면 바뀐 값을 못 본다
+HASH_COMMENT = re.compile(r"\.(?:py|pyw|pyi|sh|bash|zsh|rb|pl|r|ya?ml|toml|cfg|conf|ini|env|properties)$|(?:^|/)(?:Dockerfile|Makefile)$", re.I)
+
+
+def slashes_of(path):
+    """이 파일에서 // 를 줄 끝 주석으로 볼지"""
+    return not HASH_COMMENT.search(path or "")
+
+
+def comment_of(ln, slashes=True):
     """줄 끝 주석(# 또는 //). 그 값이 무엇을 하는지 사용자에게 보여 줄 때 쓴다."""
-    m = re.search(r"\s(?:#|//)\s*(.+?)\s*$", ln)
+    m = re.search(r"\s(?:#|//)\s*(.+?)\s*$" if slashes else r"\s#\s*(.+?)\s*$", ln)
     return m.group(1)[:60] if m else ""
 
 
-def strip_comment(v):
+def strip_comment(v, slashes=True):
     v = re.sub(r"\s+#.*$", "", v)
-    v = re.sub(r"\s+//.*$", "", v)
+    if slashes:
+        v = re.sub(r"\s+//.*$", "", v)
     return v.strip().rstrip(",;").strip()
 
 
 def kv_pairs(lines, path, literal_only=True):
     """설정 파일의 key=값, 그 밖의 파일은 들여쓰기 없는 최상위 상수만. 값은 리터럴만 (literal_only=False 면 식도)."""
     conf = bool(CONFIG_FILE.search(os.path.basename(path or "")))
+    sl = slashes_of(path)
     out = {}
     for ln in lines:
         if PY_FLAG.search(ln) or GO_FLAG.search(ln):
@@ -91,12 +102,12 @@ def kv_pairs(lines, path, literal_only=True):
         m = KV.match(ln)
         if not m:
             continue
-        key, val = m.group(1), strip_comment(m.group(2))
+        key, val = m.group(1), strip_comment(m.group(2), sl)
         if not conf and (ln[:1].isspace() or "." in key):
             continue
         if literal_only and not LITERAL.match(val):
             continue
-        out[key] = (val, comment_of(ln))
+        out[key] = (val, comment_of(ln, sl))
     return out
 
 
@@ -105,9 +116,9 @@ def flag_pairs(lines):
     for ln in lines:
         m = PY_FLAG.search(ln)
         if m:
-            kws = {k: strip_comment(v) for k, v in PY_KW.findall(ln)}
+            kws = {k: strip_comment(v, False) for k, v in PY_KW.findall(ln)}
             h = re.search(r"""help\s*=\s*["']([^"']+)""", ln)
-            out[m.group(1)] = (json.dumps(kws, sort_keys=True, ensure_ascii=False), (h.group(1) if h else comment_of(ln))[:60])
+            out[m.group(1)] = (json.dumps(kws, sort_keys=True, ensure_ascii=False), (h.group(1) if h else comment_of(ln, False))[:60])
             continue
         m = GO_FLAG.search(ln)
         if m:
