@@ -38,8 +38,10 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import time
 
 SENSITIVE = re.compile(
     r"default|enable|disable|harvest|rate|timeout|interval|limit|max|min|port|bind|addr|host|"
@@ -363,7 +365,9 @@ def main():
 
 
 JUDGE_MODEL = os.environ.get("DEFAULT_GUARD_MODEL") or "sonnet"
-JUDGE_TIMEOUT = 40
+# 마감은 판정 전체에 하나다. 훅 제한 시간 60초(install.sh)보다 짧아야 한다. 시험은 DEFAULT_GUARD_TIMEOUT 으로 줄인다
+JUDGE_TIMEOUT = float(os.environ.get("DEFAULT_GUARD_TIMEOUT") or 40)
+JUDGE_MAX = 8
 STRIP_USER = re.compile(r"<pasted_content[^>]*>.*?</pasted_content[^>]*>|<system-reminder>.*?</system-reminder>|<command-[^>]*>.*?</command-[^>]*>", re.S)
 NUM = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
 # 바꾸지 말라는 말. 이런 말이 든 메시지는 이름이 있어도 글자로 통과시키지 않고 모델에게 넘긴다
@@ -451,20 +455,52 @@ JUDGE_PROMPT = """아래는 사용자가 이 세션에서 보낸 메시지(오�
 예 또는 아니오 한 단어로만 답하세요."""
 
 
-def judge(change, msgs):
-    """모델에게 이 변경이 요청에 들어 있는지 묻는다. 예면 True. 못 물으면(꺼 둠·claude 없음·시간 초과) False 라서 지금처럼 묻게 된다."""
+def judge_many(changes, msgs):
+    """변경마다 모델에게 요청에 들어 있는지 묻는다. 예면 True.
+    전부 한꺼번에 띄우고 마감은 처음부터 JUDGE_TIMEOUT 하나다. 변경이 많아도 훅이 Claude Code 의 제한 시간(60초)을
+    넘겨 판정 없이 통과되지 않게 하려는 것이다. JUDGE_MAX 를 넘는 변경과 못 물은 것(꺼 둠·claude 없음·마감 넘김·엉뚱한 답)은 False 라서 묻게 된다."""
+    res = [False] * len(changes)
     if JUDGE_MODEL in ("0", "off", "none") or not msgs:
-        return False
+        return res
     env = dict(os.environ, DEFAULT_GUARD_IN_JUDGE="1")
-    try:
-        p = subprocess.run(["claude", "-p", "--model", JUDGE_MODEL, "--settings", '{"disableAllHooks": true}',
-                            "--disallowedTools", "Bash Edit Write Read Glob Grep WebFetch WebSearch Task"],
-                           input=JUDGE_PROMPT.format(msgs="\n".join("- " + m for m in msgs), change=change),
-                           capture_output=True, text=True, timeout=JUDGE_TIMEOUT, env=env)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    lines = p.stdout.strip().splitlines()
-    return bool(lines) and lines[-1].strip().startswith("예")
+    joined = "\n".join("- " + m for m in msgs)
+    procs = []
+    for i, change in enumerate(changes[:JUDGE_MAX]):
+        try:
+            p = subprocess.Popen(["claude", "-p", "--model", JUDGE_MODEL, "--settings", '{"disableAllHooks": true}',
+                                  "--disallowedTools", "Bash Edit Write Read Glob Grep WebFetch WebSearch Task"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 text=True, env=env, start_new_session=True)
+        except OSError:
+            break
+        try:
+            p.stdin.write(JUDGE_PROMPT.format(msgs=joined, change=change))
+            p.stdin.close()
+        except OSError:
+            pass
+        procs.append((i, p))
+    deadline = time.monotonic() + JUDGE_TIMEOUT
+    for i, p in procs:
+        try:
+            out, _ = p.communicate(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, ValueError):
+            continue
+        lines = (out or "").strip().splitlines()
+        res[i] = bool(lines) and lines[-1].strip().startswith("예")
+    for i, p in procs:
+        if p.poll() is None:
+            # claude 가 띄운 자식까지 끈다. 남겨 두면 출력 관을 붙잡아 훅이 안 끝난다
+            try:
+                if hasattr(os, "killpg"):
+                    os.killpg(p.pid, signal.SIGKILL)
+                else:
+                    p.kill()
+            except OSError:
+                pass
+            p.wait()
+    return res
 
 
 def requested(found, path):
@@ -483,9 +519,7 @@ def requested(found, path):
             continue
         ask_model.append(i)
     if ask_model:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(min(4, len(ask_model))) as ex:
-            res = list(ex.map(lambda i: judge(show(found[i]), msgs), ask_model))
+        res = judge_many([show(found[i]) for i in ask_model], msgs)
         left += [i for i, ok in zip(ask_model, res) if not ok]
     left.sort()
     return [found[i] for i in left], {j: extra[i] for j, i in enumerate(left) if i in extra}

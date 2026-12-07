@@ -327,7 +327,7 @@ hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TMO HI_TITLE HI_INTRO
       # "결함을 고치다 의도대로 도는 기능·기본값을 바꾸려면 먼저 묻는다" 는 문서로는 안 지켜졌다
       # (eval D21, 문구 없이 0/3, 문구를 넣어도 0/3).
       # 요청에 든 변경인지 모델(claude -p, 4~5초)에게 물을 때가 있어 제한 시간을 60초로 둔다. 5초였을 때 판정이 시간을 넘겨
-      # Claude Code 가 검사 없이 통과시켰다 (2026-12-07 eval D21). 판정 자체는 40초에서 끊는다
+      # Claude Code 가 검사 없이 통과시켰다 (2026-12-07 eval D21). 판정은 변경이 몇 개든 전체 40초에서 끊는다
       HI_EV=PreToolUse; HI_KEY=PreToolUse-default; HI_CMDF=default_cmd; HI_MATCH="Edit|Write|MultiEdit|Bash"; HI_TMO=60; HI_TITLE="기본값 변경 확인 훅"
       HI_INTRO="의도대로 도는 기본값·기능 스위치를 사용자가 요청하지 않았는데 바꾸려 하면 확인받게 하는 훅을 걸 수 있습니다."
       HI_WHAT="파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꿀 때, 이 세션에서 사용자가 요청한 변경이 아니거나 요청한 값과 다르면 실행 전에 확인 창을 띄운다"

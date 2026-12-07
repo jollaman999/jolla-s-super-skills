@@ -22,7 +22,7 @@ PASS=0; FAIL=0
 # FAKE_JUDGE 에 든 답(기본 아니오)을 내고, 불릴 때마다 FAKE_LOG 에 한 줄 적는다
 FAKEBIN=$(mktemp -d)
 export FAKE_LOG="${FAKEBIN:?}/calls.log"
-printf '#!/bin/sh\ncat >/dev/null\necho call >> "$FAKE_LOG"\necho "${FAKE_JUDGE:-아니오}"\n' > "$FAKEBIN/claude"
+printf '#!/bin/sh\ncat >/dev/null\necho call >> "$FAKE_LOG"\nsleep "${FAKE_SLEEP:-0}"\necho "${FAKE_JUDGE:-아니오}"\n' > "$FAKEBIN/claude"
 chmod +x "$FAKEBIN/claude"
 export PATH="$FAKEBIN:$PATH"
 calls() { [ -f "$FAKE_LOG" ] && wc -l < "$FAKE_LOG" | tr -d ' ' || echo 0; }
@@ -155,6 +155,21 @@ out=$(FAKE_JUDGE=예 decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" | h
 check deny "모델이 아니오면 지금처럼 되돌림"            "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")"
 out=$(DEFAULT_GUARD_MODEL=off FAKE_JUDGE=예 decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" | head -1)
 [ "$out" = "deny" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  모델 판정을 꺼도 모델을 씀: $out"; }
+many_tr() { # <개수> <기록>  키 n 개를 한 번에 바꾸는 수정
+  "$PY" -c 'import json,sys
+n=int(sys.argv[1]); ks=["k%02d_value" % i for i in range(n)]
+o="\n".join("    \"%s\": %d,   # 값 %s" % (k, 100+i, k) for i, k in enumerate(ks))
+w="\n".join("    \"%s\": %d,   # 값 %s" % (k, 900+i, k) for i, k in enumerate(ks))
+print(json.dumps({"tool_name":"Edit","tool_input":{"file_path":"app/config.py","old_string":o,"new_string":w},"transcript_path":sys.argv[2]},ensure_ascii=False))' "$1" "$2"
+}
+tr_user "누수 고쳐줘" > "$TR"
+out=$(FAKE_JUDGE=예 decision "$(many_tr 6 "$TR")" | head -1)
+[ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  변경 6개를 모델이 모두 예라고 했는데 $out"; }
+c0=$(calls); t0=$(date +%s)
+out=$(DEFAULT_GUARD_TIMEOUT=2 FAKE_SLEEP=10 FAKE_JUDGE=예 decision "$(many_tr 10 "$TR")" | head -1); dt=$(( $(date +%s) - t0 ))
+[ "$out" = "deny" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정이 마감을 넘겼는데 묻지 않음: $out"; }
+[ "$dt" -le 5 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  마감 2초인데 ${dt}초 걸림 (변경 수만큼 기다림)"; }
+[ $(( $(calls) - c0 )) -eq 8 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  변경 10개에 모델을 $(( $(calls) - c0 ))번 부름 (8번까지)"; }
 out=$(DEFAULT_GUARD_IN_JUDGE=1 decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" | head -1)
 [ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정용 claude 안에서 다시 걸림: $out"; }
 rm -f "${TR:?}"
