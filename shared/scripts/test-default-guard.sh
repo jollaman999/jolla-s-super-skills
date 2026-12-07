@@ -76,6 +76,7 @@ expect pass "셸 \${X:-40} 따옴표로 감쌈"            "$(edit run.sh 'TIMEO
 expect pass "Rust unwrap_or 로 감쌈"               "$(edit src/config.rs 'const TIMEOUT: u64 = 40;' 'static TIMEOUT: u64 = env_u64("T").unwrap_or(40);')"
 expect pass "Ruby || 로 감쌈"                      "$(edit config/app.rb 'TIMEOUT = 40' 'TIMEOUT = ENV["T"]&.to_i || 40')"
 expect pass "getenv 의 따옴표 친 같은 값"           "$(edit app/client.py 'TIMEOUT = 40' 'TIMEOUT = int(os.getenv("T", "40"))')"
+expect pass "목록의 띄어쓰기만 바뀜"               "$(edit app/settings.yaml 'ports: [ 22, 80 ]' 'ports: [22, 80]')"
 expect pass "compose 헬스체크 명령"                "$(edit docker-compose.yml '      test: ["CMD", "curl", "-f", "http://localhost/a"]' '      test: ["CMD", "curl", "-f", "http://localhost/b"]')"
 expect pass "compose 이미지 태그"                  "$(edit docker-compose.yml '    image: app:1.2' '    image: app:1.3')"
 expect pass "compose 라는 이름의 코드 파일"          "$(edit pkg/compose.go '	timeout := 40' '	timeout := 5')"

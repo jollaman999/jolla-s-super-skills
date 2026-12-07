@@ -153,6 +153,14 @@ def watched(key, old, new, path):
     return bool(BOOL.match(old or "")) or bool(BOOL.match(new or ""))
 
 
+def same_value(a, b):
+    """띄어쓰기만 다른 목록은 같은 값이다: [ "sh", "-c" ] 와 ["sh", "-c"]. 따옴표 안은 그대로 둔다"""
+    def canon(v):
+        parts = re.split(r"(\"[^\"]*\"|'[^']*')", v)
+        return "".join(x if i % 2 else re.sub(r"\s*([\[\](){},])\s*", r"\1", x) for i, x in enumerate(parts))
+    return a == b or canon(a) == canon(b)
+
+
 def kept_fallback(lit, expr):
     """리터럴 lit 이 식 끝의 대체값 자리에 있으면 True: 기본값은 그대로다.
     대체값 자리: or 40, || 40, ?? 40, ?: 40, get("X", 40), cmp.Or(a, 40), default=40, unwrap_or(40), ${X:-40}.
@@ -189,7 +197,7 @@ def findings(removed, added, path):
         elif new is None:
             if watched(k, old, "", path):
                 found.append(dict(path=path, key=k, old=old, new=None, note=note, flag=False))
-        elif new != old and watched(k, old, new, path):
+        elif not same_value(new, old) and watched(k, old, new, path):
             if kept_fallback(old, new) or kept_fallback(new, old):  # "${X:-40}" 처럼 따옴표 친 셸 대체값도 리터럴로 읽힌다
                 continue
             found.append(dict(path=path, key=k, old=old, new=new, note=note or a[k][1], flag=False))
