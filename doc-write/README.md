@@ -62,7 +62,7 @@ SHA256SUMS 로 확인한 뒤 `doc-write/bin/` 에 둡니다. 못 받아도 설�
 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh            # 없으면 받는다
 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh --check    # 무엇을 쓰는지만 본다
 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh --force    # 새 릴리즈로 바꾼다
-WHY_HWP_VERSION=v0.4.0 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh   # 버전을 정해서
+WHY_HWP_VERSION=v0.6.0 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh   # 버전을 정해서
 ```
 
 | 상황 | 어떻게 |
