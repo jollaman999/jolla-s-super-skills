@@ -277,6 +277,34 @@ printf 'class Opts:\n    harvest: bool = True\n\n    def run(self):\n        tim
 expect ask  "Python 클래스 기본값 (파일로 판단)"      "$(edit "$PYF" '    harvest: bool = True' '    harvest: bool = False')"
 expect pass "Python 메서드 안 대입 (파일로 판단)"     "$(edit "$PYF" '        timeout = 30' '        timeout = 5')"
 
+echo "== 커밋 때 함수 본문의 동작 변경은 모델이 봄"
+B="$TMPD/bodyrepo"; mkdir -p "$B/app" "$B/tests"; git -C "$B" init -q
+printf 'def harvest(targets, src):\n    out = {}\n    for ip in targets:\n        out[ip] = send(ip, src)\n    return out\n' > "$B/app/harvest.py"
+printf 'def test_x():\n    assert True\n' > "$B/tests/test_h.py"; printf '# h\n' > "$B/README.md"
+git -C "$B" add -A && git -C "$B" -c user.email=t@t -c user.name=t commit -qm init
+sed -i 's/    out = {}/    return {}\n    out = {}/' "$B/app/harvest.py"
+bash_tr() { "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[2]},"cwd":sys.argv[1],"transcript_path":sys.argv[3]},ensure_ascii=False))' "$1" "$2" "$3"; }
+tr_user "운영망에 문제 없게 고쳐서 커밋까지 해" > "$TR"
+c0=$(calls)
+check pass "모델이 아니오면 통과"                    "$(bash_tr "$B" 'git commit -qam x' "$TR")"
+[ "$(calls)" -gt "$c0" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  코드 파일 커밋인데 모델을 안 부름"; }
+first=$(FAKE_JUDGE="$(printf '예\n교차 서브넷 수집이 일찍 return 해 꺼짐')" decision "$(bash_tr "$B" 'git commit -qam x' "$TR")")
+[ "$(printf '%s\n' "$first" | head -1)" = "deny" ] && printf '%s' "$first" | grep -qF "코드 동작 변경: 교차 서브넷 수집이 일찍 return 해 꺼짐" && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  모델이 예인데 되돌리지 않음: $(printf '%s' "$first" | cut -c1-160)"; }
+mark=$(printf '%s\n' "$first" | tail -1 | grep -o '\[default-guard:설명 먼저 [0-9a-f]*\]')
+tr_denied "$mark 이 커밋은 …" >> "$TR"
+out=$(FAKE_JUDGE="$(printf '예\n수집 기능을 끔 (다른 말)')" decision "$(bash_tr "$B" 'git commit -qam x' "$TR")")
+[ "$(printf '%s\n' "$out" | head -1)" = "ask" ] && printf '%s' "$out" | grep -qF "코드 동작 변경: 수집 기능을 끔" && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  모델 문구가 달라도 같은 diff 면 두 번째에 확인 창이어야 함: $(printf '%s' "$out" | cut -c1-160)"; }
+out=$(DEFAULT_GUARD_MODEL=off FAKE_JUDGE="$(printf '예\nx')" decision "$(bash_tr "$B" 'git commit -qam x' "$TR")" | head -1)
+[ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  모델을 꺼도 물음: $out"; }
+t0=$(date +%s)
+out=$(DEFAULT_GUARD_TIMEOUT=2 FAKE_SLEEP=10 FAKE_JUDGE="$(printf '예\nx')" decision "$(bash_tr "$B" 'git commit -qam x' "$TR")" | head -1)
+[ "$out" = "pass" ] && [ $(( $(date +%s) - t0 )) -le 5 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정이 마감을 넘기면 통과해야 함(5초 안): $out $(( $(date +%s) - t0 ))초"; }
+git -C "$B" checkout -q -- app/harvest.py
+printf 'def test_x():\n    assert False\n' > "$B/tests/test_h.py"; printf '# h2\n' > "$B/README.md"
+c0=$(calls)
+out=$(FAKE_JUDGE="$(printf '예\nx')" decision "$(bash_tr "$B" 'git commit -qam x' "$TR")" | head -1)
+[ "$out" = "pass" ] && [ "$(calls)" = "$c0" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  문서·시험만 바꾼 커밋은 모델을 안 불러야 함: $out"; }
+
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
 expect pass "JSON 이 아님" "not json"
