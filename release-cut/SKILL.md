@@ -198,6 +198,9 @@ done
 ~/.claude/skills/shared/scripts/downstream-scan.sh <repo> -q
 ```
 
+**이 도구의 명령·옵션을 설명하는 skill 문서도 연동 대상이다.** 새 명령이 들어간 릴리즈인데 skill 문서에 그 명령이 없으면, skill 은 있는 기능을 모른 채 우회한다.
+why-hwp 에 `extract` 가 들어가 릴리즈됐는데 doc-write 의 `references/hwp.md` 명령 표에 없었다. 그 표와 skill 의 `MIN_VERSION` 을 같이 본다.
+
 **보고만 한다. 고치지 않는다.** 연동 repo 는 지시받은 범위 밖이다.
 어디를 어떻게 고쳐야 하는지까지 적어서 올리고, 사용자가 그 repo 를 지목하면 그때 반영한다.
 절차 → `../shared/references/downstream.md`

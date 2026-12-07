@@ -27,6 +27,7 @@ WH=$(bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh --which) || echo "
 | `verify [-orig 원본] [-allow 위치.txt] [-banned 금지어.txt] <파일>` | 원본 대비 바뀐 곳, 사라진 메모·표·그림·변경 추적, 금지어, em dash. 위반이면 종료 코드 1. 5절 | 전부 |
 | `convert [-to hwp\|hwpx\|pdf\|txt] [-o 출력] [-force] [-engine builtin\|hancom] <입력>` | 기본은 why-hwp 에 든 엔진(rhwp)으로 변환한다. hwp ↔ hwpx 는 한글과 같은 결과고 변경 추적과 메모도 옮긴다. PDF 는 한글 인쇄의 근사라 모양 확인용이다 (아래). `-engine hancom` 은 설치된 한컴오피스로 변환해 한글 인쇄와 똑같은 PDF 를 만들고 `.docx` 도 받는다. 출력이 있으면 `-force` 없이는 안 덮어쓴다 | 전부. `-engine hancom` 은 한글이 깔린 Windows |
 | `render [-pages 1-3] [-dpi 150] [-o 폴더] [-force] <입력.hwp\|.hwpx>` | 쪽마다 PNG 한 장을 why-hwp 에 든 엔진으로 그린다. `convert -to pdf` 와 같은 글꼴·줄바꿈·쪽나눔이라, 모양은 PDF 를 거치지 않고 이 그림을 Read 로 본다. 파일은 `<입력 이름>-p001.png` (기본은 입력 폴더), A4 는 150dpi 에서 1240x1752 px. 있는 PNG 는 `-force` 없이 안 덮어쓴다 | 전부 |
+| `extract -pages 1-3,7 -o 결과.hwpx [-force] <입력.hwpx\|.hwp>` | 고른 쪽만 남긴 사본을 만든다. 쪽 번호는 `render` 와 같다. 고른 쪽에 안 나오는 문단·표 행은 변경 추적 없이 지우고, 고른 쪽에서 시작하거나 끝나는 문단은 통째로 남긴다. 출력은 늘 `.hwpx`. **v0.5.0 부터.** "작성한 부분만 발췌해서 회신" 처럼 쪽을 골라 보내야 하는 요청에 쓴다. 고를 쪽은 `render` 그림으로 확인한다 | 전부 |
 | `svg2png`, `svgfont`, `svgcheck` | 그림. `figures.md` 9절. `svg2png` 는 why-hwp 에 든 엔진으로 그려 브라우저가 필요 없다 | 전부 |
 | `version` | 버전 | 전부 |
 
