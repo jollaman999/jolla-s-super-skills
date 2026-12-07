@@ -75,6 +75,40 @@ chk quiet "코드만" "테스트 돌려" '`make test`'
 chk quiet "사용자가 영어로 씀" "go ahead" "Now update memory."
 chk quiet "세션 언어 기록이 없고 사용자 발화도 없음" "" "Checking the pod status again."
 
+echo "== 답을 끝낼 때 (Stop)"
+# stop <세션id> <사용자 발화> <끝 글> [stop_hook_active 0|1] [끝 글을 입력에 안 넣음 0|1] -> 훅 출력
+stop() {
+  local sid="$1" user="$2" text="$3" active="${4:-0}" noinput="${5:-0}" tr="$WORK/$1.jsonl"
+  "$PY" - "$tr" "$user" "$text" <<'PY'
+import json, sys
+path, user, text = sys.argv[1:4]
+rows = [{"type": "user", "message": {"content": user}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}]
+with open(path, "w") as f:
+    for r in rows:
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+PY
+  "$PY" -c 'import json,sys
+d={"hook_event_name":"Stop","transcript_path":sys.argv[1],"session_id":sys.argv[2],"stop_hook_active":sys.argv[4]=="1"}
+if sys.argv[5]!="1": d["last_assistant_message"]=sys.argv[3]
+print(json.dumps(d,ensure_ascii=False))' "$tr" "$sid" "$text" "$active" "$noinput" | "$PY" "$G"
+}
+schk() { # <warn|quiet> <설명> <사용자 발화> <끝 글> [active] [noinput]
+  local want="$1" what="$2" out got sid
+  N=$((N+1)); sid="lgstop$$n$N"; SIDS+=("$sid")
+  out=$(stop "$sid" "$3" "$4" "${5:-0}" "${6:-0}")
+  if printf '%s' "$out" | grep -q 'lang-guard'; then got=warn; else got=quiet; fi
+  if [ "$got" = "$want" ] && { [ "$got" = quiet ] || printf '%s' "$out" | grep -q '"hookEventName": "Stop"'; }; then PASS=$((PASS+1))
+  else FAIL=$((FAIL+1)); printf '  실패  %s: %s 여야 하는데 %s (%s)\n' "$what" "$want" "$got" "$(printf '%s' "$out" | cut -c1-120)"; fi
+}
+schk warn  "영어로 끝낸 답"                 "클론 상태 봐줘" "The user (or the app) stopped the clone-and-fetch step before it finished."
+schk warn  "입력에 끝 글이 없으면 기록에서 읽음" "클론 상태 봐줘" "The clone step stopped before it finished." 0 1
+schk quiet "한국어로 끝낸 답"               "클론 상태 봐줘" "클론은 끝났고 \`git fsck\` 도 깨끗합니다."
+schk quiet "이어 쓰는 중이면 다시 안 알림"   "클론 상태 봐줘" "The clone step stopped before it finished." 1
+schk quiet "사용자가 영어로 씀"             "check the clone" "The clone step stopped before it finished."
+
 for s in "${SIDS[@]}"; do
   rm -f "$WORK/$s.jsonl" "$TMPD/lang-guard-$s" "$TMPD/lang-guard-$s.lang"
 done

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# PostToolUse 훅. 도구를 부르기 직전에 쓴 글이 사용자가 쓰는 언어와 다르면 그 턴 안에서 바로 알린다.
+# PostToolUse·Stop 훅. 도구를 부르기 직전에 쓴 글, 또는 끝내려는 답이 사용자가 쓰는 언어와 다르면 그 턴 안에서 바로 알린다.
+# Stop 에도 거는 이유: 도구 없이 끝나는 답은 PostToolUse 가 못 봐서, 영어로 끝낸 답을 사용자가 직접 지적해야 했다 (2026-12 다른 PC 기록 2건).
+# Stop 에서 알리면 화면에 "Stop hook says: [lang-guard] ..." 가 보인다. 어긋났을 때만 뜬다.
 #
 # 규칙(CLAUDE.md 응답 형식의 언어 행)은 있는데 짧은 진행 줄이 영어로 샌다.
 # 규칙을 넣은 뒤에도 일주일 동안 8개 프로젝트에서 영어 진행 줄이 43번 나갔다.
@@ -79,6 +81,9 @@ def read_tail(path):
 
 def main():
     d = json.load(sys.stdin)
+    stop = d.get("hook_event_name") == "Stop"
+    if stop and d.get("stop_hook_active"):
+        return  # 알림을 받고 이어 쓰는 중이다. 다시 알리면 되풀이된다
     entries = read_tail(d["transcript_path"])
     cur = d.get("tool_use_id")
 
@@ -104,6 +109,8 @@ def main():
         if ut is not None:
             utext = ut
             break
+    if stop and isinstance(d.get("last_assistant_message"), str) and d["last_assistant_message"].strip():
+        pending = [d["last_assistant_message"]]   # 기록에 아직 안 들어갔을 수 있어 입력에 온 끝 글을 쓴다
     if not pending:
         return
 
@@ -157,13 +164,20 @@ def main():
     sample = bad[0].replace("\n", " ")
     if len(sample) > 80:
         sample = sample[:80] + "..."
-    msg = (
-        "[lang-guard] 방금 도구를 부르기 전에 쓴 글이 %s가 아니었습니다: \"%s\". "
-        "사용자는 %s로 씁니다. 진행 문장도 사용자가 쓴 언어로 씁니다 (CLAUDE.md 응답 형식의 언어 행). "
-        "다음 글부터 %s로 쓰세요. 이 안내에 답하거나 사과하지 말고 하던 일을 이어갑니다."
-        % (lang, sample, lang, lang)
-    )
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+    if stop:
+        msg = (
+            "[lang-guard] 방금 끝낸 답이 %s가 아니었습니다: \"%s\". 사용자는 %s로 씁니다. "
+            "같은 내용을 %s로 다시 쓰세요. 이 안내에 답하거나 사과하지 말고 내용만 씁니다."
+            % (lang, sample, lang, lang)
+        )
+    else:
+        msg = (
+            "[lang-guard] 방금 도구를 부르기 전에 쓴 글이 %s가 아니었습니다: \"%s\". "
+            "사용자는 %s로 씁니다. 진행 문장도 사용자가 쓴 언어로 씁니다 (CLAUDE.md 응답 형식의 언어 행). "
+            "다음 글부터 %s로 쓰세요. 이 안내에 답하거나 사과하지 말고 하던 일을 이어갑니다."
+            % (lang, sample, lang, lang)
+        )
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop" if stop else "PostToolUse",
                                              "additionalContext": msg}}, ensure_ascii=False))
 
 

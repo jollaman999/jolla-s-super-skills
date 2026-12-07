@@ -293,14 +293,16 @@ remind_cmd() { # <설치위치>
 # 고를 수 있는 훅의 목록과 설명. 설치(opt_hook)와 --refresh-hooks(자동 업데이트)가 같이 쓴다.
 # 새 훅을 더하면 여기와 --hook 인자 목록, 해제 쪽 기록 키만 더한다.
 OPT_HOOKS="lang-guard until-guard kill-guard report-guard default-guard remind-guard"
-hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TMO HI_TITLE HI_INTRO HI_WHAT HI_NOTE 를 채운다
-  HI_MATCH=""; HI_TMO=5
+hook_info() { # <이름>  HI_EV HI_EV2 HI_KEY HI_CMDF HI_MATCH HI_TMO HI_TITLE HI_INTRO HI_WHAT HI_NOTE 를 채운다
+  # HI_EV2 는 같은 스크립트를 한 번 더 거는 두 번째 이벤트다 (matcher 없이). 비면 하나만 건다
+  HI_MATCH=""; HI_TMO=5; HI_EV2=""
   case "$1" in
     lang-guard)
       # 규칙 문서만으로는 짧은 진행 줄이 영어로 샌다. 새는 순간 같은 턴 안에서 되돌려 준다.
-      HI_EV=PostToolUse; HI_KEY=PostToolUse; HI_CMDF=lang_cmd; HI_TITLE="언어 훅"
+      # 도구 없이 끝난 답(턴 끝 글)은 PostToolUse 가 못 봐서 Stop 에도 건다. 영어로 끝낸 답을 사용자가 직접 지적해야 했다
+      HI_EV=PostToolUse; HI_EV2=Stop; HI_KEY=PostToolUse; HI_CMDF=lang_cmd; HI_TITLE="언어 훅"
       HI_INTRO="답하는 언어가 사용자 언어와 어긋나면 바로 알려주는 훅을 걸 수 있습니다."
-      HI_WHAT="도구를 부를 때마다 바로 앞 글을 보고, 한국어로 대화 중인데 영어 문장이면 모델에게 알린다"
+      HI_WHAT="도구를 부를 때마다 바로 앞 글을, 답을 끝낼 때 그 답을 보고, 한국어로 대화 중인데 영어 문장이면 모델에게 알린다"
       HI_NOTE="읽기만 하고, 네트워크 없음. 어긋났을 때만 말합니다" ;;
     until-guard)
       # "until 폴링에는 횟수 상한" 은 규칙 문서에 있는데도 상한 없는 루프가 계속 나갔다. 실행 전에 막는다.
@@ -393,7 +395,18 @@ hook_refresh() { # <이름>
   local ip
   hook_info "$1" || return 2
   ip=$(hook_interp "$1.py")
-  HOOK_PY="${ip:-$HOOK_PY}" hook_edit "$SET" add "$HI_EV" "$1.py" "$(HOOK_PY="${ip:-$HOOK_PY}" "$HI_CMDF" "$DEST")" "$HI_TMO" "$HI_MATCH"
+  HOOK_PY="${ip:-$HOOK_PY}" hook_add "$1" "$(HOOK_PY="${ip:-$HOOK_PY}" "$HI_CMDF" "$DEST")"
+}
+
+# hook_info 를 부른 뒤: HI_EV 에 걸고, HI_EV2 가 있으면 거기에도 건다. 0=하나라도 고쳤다 10=둘 다 같다 그 밖=못 고쳤다
+hook_add() { # <이름> <명령>
+  local r1 r2=10
+  hook_edit "$SET" add "$HI_EV" "$1.py" "$2" "$HI_TMO" "$HI_MATCH"; r1=$?
+  if [ -n "$HI_EV2" ]; then hook_edit "$SET" add "$HI_EV2" "$1.py" "$2" "$HI_TMO"; r2=$?; fi
+  if [ "$r1" -ne 0 ] && [ "$r1" -ne 10 ]; then return "$r1"; fi
+  if [ "$r2" -ne 0 ] && [ "$r2" -ne 10 ]; then return "$r2"; fi
+  if [ "$r1" -eq 0 ] || [ "$r2" -eq 0 ]; then return 0; fi
+  return 10
 }
 
 # 링크 검사 뒤에 자동 업데이트(self-update.sh)를 부른다. 원격 확인은 떼어서 띄우므로 기다리지 않는다.
@@ -626,6 +639,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
     if grep -qxF "hook=PostToolUse" "$MANIFEST" 2>/dev/null; then
       if [ "$DRY" -eq 1 ]; then say "  제거   settings.json 의 PostToolUse 훅 (lang-guard)"
       elif hook_edit "$DEST/settings.json" remove PostToolUse lang-guard.py; then say "  제거   settings.json 의 PostToolUse 훅 (lang-guard)"
+        hook_edit "$DEST/settings.json" remove Stop lang-guard.py && say "  제거   settings.json 의 Stop 훅 (lang-guard)"
       else say "  건너뜀 settings.json 의 PostToolUse 훅 (lang-guard)  (고칠 도구가 없거나 읽을 수 없음). 직접 지우세요"; fi
     fi
     if grep -qxF "hook=PreToolUse" "$MANIFEST" 2>/dev/null; then
@@ -1169,7 +1183,8 @@ opt_hook() { # <이름>
     say "  python 이 없어 $HI_TITLE($name)은 걸지 않습니다."
   elif [[ "$HOOKS" == *" $name "* ]]; then
     say
-    if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" "$HI_TMO" "$HI_MATCH"; then
+    hook_add "$name" "$cmd"; a=$?
+    if [ "$a" -eq 0 ] || [ "$a" -eq 10 ]; then
       echo "hook=$HI_KEY" >> "$MANIFEST"; say "  --hook $name: $HI_TITLE을 넣었습니다: $SET"
     else say "  --hook $name: 넣지 못했습니다 (설정 파일을 읽을 수 없거나 도구가 없습니다)."; fi
   elif hook_asked "$name"; then
@@ -1190,7 +1205,8 @@ opt_hook() { # <이름>
       case "${a:-y}" in
         [Nn]*) echo "hook-asked=$name" >> "$MANIFEST"
                say "  넣지 않았습니다. 다음 설치부터는 묻지 않습니다. 걸려면 --hook $name 를 주세요." ;;
-        *)     if hook_edit "$SET" add "$HI_EV" "$name.py" "$cmd" "$HI_TMO" "$HI_MATCH"; then
+        *)     hook_add "$name" "$cmd"; a=$?
+               if [ "$a" -eq 0 ] || [ "$a" -eq 10 ]; then
                  echo "hook=$HI_KEY" >> "$MANIFEST"
                  say "  넣었습니다: $SET"
                else
