@@ -331,7 +331,7 @@ hook_info() { # <이름>  HI_EV HI_KEY HI_CMDF HI_MATCH HI_TMO HI_TITLE HI_INTRO
       HI_EV=PreToolUse; HI_KEY=PreToolUse-default; HI_CMDF=default_cmd; HI_MATCH="Edit|Write|MultiEdit|Bash"; HI_TMO=60; HI_TITLE="기본값 변경 확인 훅"
       HI_INTRO="의도대로 도는 기본값·기능 스위치를 사용자가 요청하지 않았는데 바꾸려 하면 확인받게 하는 훅을 걸 수 있습니다."
       HI_WHAT="파일 수정이나 git commit 이 설정 값·플래그 기본값·켜고 끄는 값을 바꿀 때, 이 세션에서 사용자가 요청한 변경이 아니거나 요청한 값과 다르면 실행 전에 확인 창을 띄운다"
-      HI_NOTE="고칠 내용·git diff·세션 기록만 읽습니다. 요청에 그 이름·값이 그대로 없으면 claude -p(sonnet)에게 요청에 든 변경인지 묻고, 코드를 커밋할 때마다 함수 본문 변경이 기능을 바꾸는지도 물어 4~6초와 토큰이 듭니다. 걸리지 않으면 아무 말도 안 합니다" ;;
+      HI_NOTE="고칠 내용·git diff·세션 기록만 읽습니다. 요청에 그 이름·값이 그대로 없으면 claude -p(sonnet)에게 요청에 든 변경인지 물어 4~5초와 토큰이 듭니다. 걸리지 않으면 아무 말도 안 합니다" ;;
     remind-guard)
       # 미뤄 둔 지시·계속 지시를 잊어 사용자가 같은 말을 되풀이했다 (11-22 ~ 12-06 세션 37개에서 18건).
       HI_EV=UserPromptSubmit; HI_KEY=UserPromptSubmit-remind; HI_CMDF=remind_cmd; HI_TITLE="계속 지시 훅"
