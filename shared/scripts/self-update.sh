@@ -71,6 +71,8 @@ CFG="${CFG:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
 MANIFEST="$CFG/.jolla-skills.manifest"
 LASTCHECK="$CFG/.jolla-skills.lastcheck"
 NOTIFIED="$CFG/.jolla-skills.notified"
+# 링크 설치가 훅 맞추기와 why-hwp 확인을 마지막으로 한 커밋. 없으면 설치 기록의 commit= 을 쓴다
+SYNCED="$CFG/.jolla-skills.synced"
 PENDING="$CFG/.jolla-skills.pending"
 LOCK="$CFG/.jolla-skills.lock"
 BROKEN_NOTE="$CFG/.jolla-skills.broken"
@@ -238,6 +240,16 @@ refresh_hooks() {
   done <<<"$out"
 }
 
+# 링크 설치는 repo 가 곧 설치본이라 다시 깔 것은 없지만, repo 가 바뀌면 훅 맞추기와 why-hwp 최소 버전 확인은 한 번 해야 한다.
+# 자동 업데이트가 당겼을 때만 하면, 다른 세션이 이 repo 에서 커밋하고 push 해 앞당긴 경우를 놓친다.
+# 그래서 훅이 옛 판 그대로이고 why-hwp 가 새 최소 버전보다 낮은 채로 남았다 (2026-12-08).
+link_moved() {
+  local s
+  [ "$MODE" != copy ] && [ -n "$CUR" ] || return 1
+  s=$(cat "$SYNCED" 2>/dev/null); [ -n "$s" ] || s="$COMMIT"
+  [ "$s" != "$CUR" ]
+}
+
 # 복사본을 기록과 같은 범위로 다시 깐다. 잠금을 쥔 채 부른다. 마지막 줄은 "완료" 나 "실패 rc=N"
 do_reinstall() {
   local args=() a rc
@@ -342,6 +354,7 @@ bg_main() {
         detach "$INSTALL_LOG" bash "$BGS" --bg-hwp "$CFG"
         emit "$(updated_msg)"
         refresh_hooks
+        printf '%s\n' "$CUR" > "$SYNCED"
       fi
       ;;
     reinstall)
@@ -452,10 +465,11 @@ main() {
     fi
     HANDED=1
     detach "$INSTALL_LOG" bash "$BGS" --bg-reinstall "$CFG"
-  elif [ "$UPDATED" -eq 1 ] && [ "$MODE" != copy ]; then
+  elif [ "$MODE" != copy ] && { [ "$UPDATED" -eq 1 ] || link_moved; }; then
     refresh_hooks
     # 새 커밋이 why-hwp 최소 버전을 올렸을 수 있다. 받을 필요가 없으면 받지 않고 끝난다.
     detach "$INSTALL_LOG" bash "$BGS" --bg-hwp "$CFG"
+    printf '%s\n' "$CUR" > "$SYNCED"
   fi
 
   return "$rc"

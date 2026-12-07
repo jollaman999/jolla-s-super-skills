@@ -229,6 +229,31 @@ else
   skip "python3 가 없어 self-update 훅 JSON 16건"
 fi
 
+echo "== self-update 링크 설치가 repo 가 앞서 있으면 훅을 맞춘다"
+# 다른 세션이 이 repo 에서 커밋하고 push 하면 자동 업데이트는 당길 것이 없어 훅 맞추기와 why-hwp 확인을 안 했다 (2026-12-08).
+# 가짜 install.sh 가 불린 인자를 적는다. 맞춘 커밋은 .jolla-skills.synced 에 남는다.
+T=$(mktemp -d)
+git init -q -b main "$T/r"
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\n' "$T" > "$T/r/install.sh"; chmod +x "$T/r/install.sh"
+git -C "$T/r" add install.sh && git -C "$T/r" -c user.name=t -c user.email=t@t commit -q -m a
+OLD=$(git -C "$T/r" rev-parse HEAD)
+git -C "$T/r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m b
+git -C "$T/r" update-ref refs/remotes/origin/main HEAD
+mkdir -p "$T/cfg"; printf 'mode=link\nrepo=%s\nscope=global\ncommit=%s\n' "$T/r" "$OLD" > "$T/cfg/.jolla-skills.manifest"
+date +%s > "$T/cfg/.jolla-skills.lastcheck"
+calls() { grep -c -- '--refresh-hooks' "$T/calls" 2>/dev/null || echo 0; }
+env -u CLAUDE_PROJECT_DIR "$SU" --quiet "$T/cfg" </dev/null >/dev/null 2>&1
+[ "$(calls)" = 1 ] && ok || bad "기록의 커밋보다 repo 가 앞서는데 훅을 안 맞춤 (불린 수 $(calls))"
+[ "$(cat "$T/cfg/.jolla-skills.synced" 2>/dev/null)" = "$(git -C "$T/r" rev-parse HEAD)" ] && ok || bad "맞춘 커밋을 안 남김"
+env -u CLAUDE_PROJECT_DIR "$SU" --quiet "$T/cfg" </dev/null >/dev/null 2>&1
+[ "$(calls)" = 1 ] && ok || bad "이미 맞췄는데 또 맞춤 (불린 수 $(calls))"
+git -C "$T/r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m c
+git -C "$T/r" update-ref refs/remotes/origin/main HEAD
+env -u CLAUDE_PROJECT_DIR "$SU" --quiet "$T/cfg" </dev/null >/dev/null 2>&1
+[ "$(calls)" = 2 ] && ok || bad "repo 가 또 앞섰는데 안 맞춤 (불린 수 $(calls))"
+rm -f -- "$T/calls" "$T/cfg/.jolla-skills.manifest" "$T/cfg/.jolla-skills.lastcheck" "$T/cfg/.jolla-skills.synced"
+rm -rf "$T"
+
 echo "== install.sh 훅 맞추기 (--refresh-hooks)"
 # 자동 업데이트가 당긴 뒤 부른다. 걸린 훅은 지금 판으로 고쳐 쓰고, 새 훅은 "새 훅:" 으로 알린다.
 # "알렸음"(hook-asked=)은 여기서 안 찍는다. 화면에 낸 self-update.sh 가 찍는다. 그래서 화면에 나가기 전까지는 매번 알린다.
