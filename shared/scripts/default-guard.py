@@ -54,9 +54,24 @@ CONFIG_FILE = re.compile(
     r"(?:^|[/_.-])(?:config|conf|settings|defaults?|const(?:ants)?|options)"
     r"(?:[_-](?:local|dev|develop|prod|production|stage|staging|test|example|sample|base|common|default))?"
     r"(?:\.[A-Za-z0-9]+)*$", re.I)
+# docker compose 파일. 설정 낱말 목록에 compose 를 넣으면 compose.go 같은 코드 파일까지 잡혀서 따로 둔다
+COMPOSE_FILE = re.compile(r"^(?:docker-)?compose(?:[._-][\w-]+)*\.ya?ml$", re.I)
+
+
+# compose 에서 값이 아니라 명령·스키마인 키. 헬스체크 명령(test), entrypoint, command, 파일 형식 version
+COMPOSE_NOT_DEFAULT = {"test", "entrypoint", "command", "version"}
+
+
+def is_config(path):
+    base = os.path.basename(path or "")
+    return bool(CONFIG_FILE.search(base) or COMPOSE_FILE.match(base))
+
+
 BOOL = re.compile(r"^(?:true|false|on|off|yes|no|enabled|disabled)$", re.I)
 # key = value / "key": value / key: value. key 는 영문 식별자로 시작해야 한다 (마크다운 목록 "- 설명: ..." 을 빼려고)
-KV = re.compile(r"""^\s*(?:(?:const|var|let|export|final|static|public|private)\s+)*["']?([A-Za-z_][\w.-]*)["']?\s*(?::\s*[A-Za-z_][\w\[\], .]*)?\s*(?:=|:)(?!=)\s*(.+?)\s*$""")
+KV = re.compile(r"""^\s*(?:(?:const|var|val|let|export|final|static|public|private|internal)\s+)*["']?([A-Za-z_][\w.-]*)["']?\s*(?::\s*[A-Za-z_][\w\[\], .]*)?\s*(?:=|:)(?!=)\s*(.+?)\s*$""")
+# yaml 에는 타입 표기(name: Type = 값)가 없다. 있으면 "image: app:1.2" 를 image 키에 app 타입, 값 1.2 로 읽는다
+KV_YAML = re.compile(r"""^\s*["']?([A-Za-z_][\w.-]*)["']?\s*(?:=|:)(?!=)\s*(.+?)\s*$""")
 PY_FLAG = re.compile(r"""add_argument\(\s*["'](-{1,2}[\w-]+)["']""")
 GO_FLAG = re.compile(r"""(?:\bflag|\bfs|\bflags|\bFlags\(\))\.(?:Bool|Int|Int64|Uint|Uint64|String|Duration|Float64)(?:Var)?P?\(\s*(?:&?[\w.]+\s*,\s*)?"([\w-]+)"\s*,\s*(?:"[^"]*"\s*,\s*)?([^,)]+)""")
 PY_KW = re.compile(r"""\b(default|action|const)\s*=\s*([^,)]+)""")
@@ -93,17 +108,22 @@ def strip_comment(v, slashes=True):
 
 def kv_pairs(lines, path, literal_only=True):
     """설정 파일의 key=값, 그 밖의 파일은 들여쓰기 없는 최상위 상수만. 값은 리터럴만 (literal_only=False 면 식도)."""
-    conf = bool(CONFIG_FILE.search(os.path.basename(path or "")))
+    conf = is_config(path)
+    compose = bool(COMPOSE_FILE.match(os.path.basename(path or "")))
+    kv = KV_YAML if re.search(r"\.ya?ml$", path or "", re.I) else KV
     sl = slashes_of(path)
     out = {}
     for ln in lines:
         if PY_FLAG.search(ln) or GO_FLAG.search(ln):
             continue
-        m = KV.match(ln)
+        # compose 의 environment 목록 꼴: "      - TIMEOUT=40"
+        m = kv.match(re.sub(r"^(\s*)-\s+", r"\1", ln) if compose else ln)
         if not m:
             continue
         key, val = m.group(1), strip_comment(m.group(2), sl)
         if not conf and (ln[:1].isspace() or "." in key):
+            continue
+        if compose and key in COMPOSE_NOT_DEFAULT:
             continue
         if literal_only and not LITERAL.match(val):
             continue
@@ -128,7 +148,7 @@ def flag_pairs(lines):
 
 
 def watched(key, old, new, path):
-    if SENSITIVE.search(key) or CONFIG_FILE.search(os.path.basename(path or "")):
+    if SENSITIVE.search(key) or is_config(path):
         return True
     return bool(BOOL.match(old or "")) or bool(BOOL.match(new or ""))
 
