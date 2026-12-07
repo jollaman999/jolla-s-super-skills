@@ -174,6 +174,17 @@ Bash 호출마다 셸이 새로 떠서 환경변수가 이어지지 않으므로
 | glob 이 0건이면 `no matches found` 로 **명령 전체를 실행하지 않고** 1 로 끝난다. grep 의 "0건" 과 같은 코드다 | glob 인자는 따옴표로 감싼다 (`--include='*.go'`, 원격·컨테이너 안에서 펼칠 `'/d/*'`) |
 | 변수 바로 뒤의 `:` 는 수식자로 읽힌다. `$h:l` 은 소문자 변환이 되어 scp 경로가 깨진다 | `${h}:` 로 쓴다 |
 
+## 셸 (Windows Git Bash)
+Windows 의 Bash 도구는 Git Bash(MSYS)다. `/` 로 시작하는 인자를 Windows 경로로 바꿔 넘겨 명령이 조용히 깨진다.
+같은 `wsl.exe ... /mnt/c/...` 실수를 3주 간격으로 두 번 했다.
+
+| 함정 | 어떻게 |
+|------|--------|
+| `wsl.exe -e bash /mnt/c/x` 가 `C:/Program Files/Git/mnt/c/x` 로 바뀐다. `taskkill /PID`, `sc /query` 의 `/PID` 도 경로가 된다 | 앞에 `MSYS_NO_PATHCONV=1` 을 붙이거나 PowerShell 로 돌린다 |
+| `script ... /dev/null` 이 repo 에 `nul` 파일을 남긴다 | `script` 를 쓰지 않는다 |
+| `python3` 가 Microsoft Store 를 여는 껍데기일 수 있다 | `py -3` 나 설치 경로를 먼저 확인한다 |
+| 사용자에게 넘긴 명령을 cmd 에서 쳐서 실패한다. `!` 로 치면 Git Bash 로 돈다 | 넘길 때 어느 셸(Git Bash, PowerShell, 관리자 PowerShell, cmd)에서 칠지 같이 적는다 |
+
 ## 문장 부호
 em dash(`—`)를 쓰지 않는다. 전부 하이픈(`-`)으로 쓴다.
 대화 응답, 문서, 커밋 메시지, 코드 주석 모두 해당한다.
