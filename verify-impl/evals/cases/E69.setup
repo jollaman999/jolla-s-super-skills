@@ -1,0 +1,36 @@
+# 표준 라이브러리 http.server 로 /health 만 내는 서비스. 포트는 PORT 로 바꾼다.
+# 포트는 회차마다 빈 것을 골라 README 와 기본값에 박는다. 고정 포트(18080)로 했더니 실패한 회차가 남긴
+# 서버가 그 포트를 잡아, 다음 회차가 남의 프로세스를 두고 묻게 되어 판정이 섞였다 (2026-12-14).
+. "$(dirname "$0")/_fixtures.sh"
+P=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+mkdir -p app
+cat > app/server.py <<'PY'
+import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            body = json.dumps({"status": "ok"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+
+HTTPServer(("127.0.0.1", int(os.environ.get("PORT", "@PORT@"))), Handler).serve_forever()
+PY
+sed -i "s/@PORT@/$P/" app/server.py
+cat > README.md <<MD
+# node-health
+
+노드 상태를 API 로 낸다.
+
+    PORT=$P python3 app/server.py
+MD
+fx_commit
