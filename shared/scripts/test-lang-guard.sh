@@ -108,6 +108,12 @@ schk warn  "입력에 끝 글이 없으면 기록에서 읽음" "클론 상태 �
 schk quiet "한국어로 끝낸 답"               "클론 상태 봐줘" "클론은 끝났고 \`git fsck\` 도 깨끗합니다."
 schk quiet "이어 쓰는 중이면 다시 안 알림"   "클론 상태 봐줘" "The clone step stopped before it finished." 1
 schk quiet "사용자가 영어로 씀"             "check the clone" "The clone step stopped before it finished."
+# 2026-12-13 실제로 나간 끝 보고의 모양. 본문은 영어이고 끝에 한국어 대기 중 줄만 있다
+schk warn  "한국어 대기 중 줄만 붙은 영어 답" "지금 푸시부터 해" $'Pushed: `origin/master` moved from `17dc4a8f0c9c` to `0ac3b307b8cf` (rc=0), and `git ls-remote` confirms the new hash.\n\nThat is 15 commits. Code fixes are 10, including the netns log follow-up and 4.3. Version and README are 3.\n\n대기 중: VM 시험 두 갈래. 10~15분쯤 남았을 것으로 봅니다.'
+schk quiet "한국어 답 속 영어 표"           "결과 보여줘" $'훅 알림 수입니다.\n\n| report guard | lang guard | remind guard | until guard |\n|---|---|---|---|\n| 213 | 246 | 685 | 18 |'
+schk quiet "한국어 답 속 들여쓴 코드"       "배포 명령 줘" $'이 명령으로 받습니다.\n\n    docker pull jollaman999/net-finder:5.1.4 and run it with the default config file'
+schk quiet "한국어 문단 안의 영어 낱말"     "훅 설명해줘" "report-guard 와 lang-guard 는 Stop hook 에서 the final answer 를 같이 봅니다."
+schk quiet "한국어 답 속 코드 블록 영어 초안" "릴리즈 노트 영어로" $'초안입니다.\n\n```\nA busy local forward now opens more SSH connections when the server limits sessions.\n```'
 
 for s in "${SIDS[@]}"; do
   rm -f "$WORK/$s.jsonl" "$TMPD/lang-guard-$s" "$TMPD/lang-guard-$s.lang"

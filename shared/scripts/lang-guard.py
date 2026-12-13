@@ -31,6 +31,7 @@ SCRIPTS = {
 LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
 PARENS = re.compile(r"\([^()]*\)")
 MIN_WORDS = 2          # 이보다 짧은 영어 조각(명령 이름, 상태 한 단어)은 넘긴다. "Still installing." 은 2단어다
+PARA_WORDS = 6         # 한국어가 섞인 글이라도, 한국어 없이 영어 단어가 이만큼 있는 문단이 있으면 그 문단은 영어로 쓴 것이다
 TAIL_BYTES = 4 << 20   # 기록 끝에서 이만큼만 읽는다. 사용자 발화를 못 찾으면 이 세션에서 전에 본 언어로 판정한다
 
 
@@ -40,6 +41,26 @@ def strip_code(t):
     t = re.sub(r"https?://\S+", " ", t)
     t = re.sub(r"(?:~|\.{0,2})?/[\w./-]+", " ", t)
     return t
+
+
+def english_part(t, rx):
+    """사용자 언어로 쓰지 않은 부분이 있으면 그 글(전체 또는 문단), 없으면 None.
+
+    글 전체에 사용자 언어가 한 글자라도 있으면 넘기던 때, 본문이 다 영어인 끝 보고가 한국어 `대기 중:` 줄 하나
+    때문에 통과했다 (2026-12-13). 그래서 문단마다도 본다. 표 줄과 들여쓴 코드 줄은 문단 판정에서 뺀다.
+    """
+    # 괄호 안만 사용자 언어인 글("Still waiting (20분 상한)")은 사용자 언어로 쓴 글이 아니다
+    s = PARENS.sub(" ", strip_code(t))
+    if not rx.search(s):
+        return t.strip() if len(LATIN_WORD.findall(s)) >= MIN_WORDS else None
+    # 코드 블록은 문단을 걸쳐 있을 수 있어 먼저 통째로 뺀다. 알림에는 원래 문단을 그대로 보여 준다
+    for para in re.split(r"\n\s*\n", re.sub(r"```.*?```", "\n\n", t, flags=re.S)):
+        keep = [l for l in para.split("\n")
+                if not l.lstrip().startswith("|") and not re.match(r"(?: {4}|\t)", l)]
+        p = PARENS.sub(" ", strip_code("\n".join(keep)))
+        if not rx.search(p) and len(LATIN_WORD.findall(p)) >= PARA_WORDS:
+            return "\n".join(keep).strip()
+    return None
 
 
 def user_text(entry):
@@ -138,12 +159,9 @@ def main():
 
     bad = []
     for t in reversed(pending):  # 쓴 순서대로
-        # 괄호 안만 사용자 언어인 글("Still waiting (20분 상한)")은 사용자 언어로 쓴 글이 아니다
-        s = PARENS.sub(" ", strip_code(t))
-        if rx.search(s):
-            continue
-        if len(LATIN_WORD.findall(s)) >= MIN_WORDS:
-            bad.append(t.strip())
+        part = english_part(t, rx)
+        if part:
+            bad.append(part)
     if not bad:
         return
 
@@ -167,7 +185,8 @@ def main():
     if stop:
         msg = (
             "[lang-guard] 방금 끝낸 답이 %s가 아니었습니다: \"%s\". 사용자는 %s로 씁니다. "
-            "같은 내용을 %s로 다시 쓰세요. 이 안내에 답하거나 사과하지 말고 내용만 씁니다."
+            "같은 내용을 %s로 다시 쓰세요. 영어로 써 달라고 한 초안(릴리즈 노트 등)이면 코드 블록(```)으로 감싸 냅니다. "
+            "이 안내에 답하거나 사과하지 말고 내용만 씁니다."
             % (lang, sample, lang, lang)
         )
     else:
