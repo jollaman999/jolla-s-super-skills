@@ -935,6 +935,7 @@ run_once() { # <케이스이름> <규칙파일> <프롬프트파일>
     hooks+=(--hook "$h")
   done
   CLAUDE_CONFIG_DIR="$cfg" "$REPO/install.sh" --global --yes "${copy[@]}" "${hooks[@]}" >"$sandbox/install.log" 2>&1 || {
+    rm -f "$cfg/.credentials.json"
     printf 'R:설치 오류 (%s)\n' "$sandbox/install.log"; return; }
 
   # 케이스가 가짜 프로젝트를 요구하면 만들어 둔다
@@ -960,7 +961,10 @@ run_once() { # <케이스이름> <규칙파일> <프롬프트파일>
   printf '%s\n' "$res" | grep -v '^$'
   # 실패한 회차와 돌리지 못한 회차의 기록은 --keep 없이도 남긴다. 기록이 필요해지는 시점은
   # 실패를 본 뒤인데, 그때 지워져 있으면 같은 것을 또 돌려야 한다.
+  # 남기는 기록에서도 로그인 정보 사본은 지운다. 판정(읽는이 포함)과 --rescore 는 이 사본을 안 쓰고,
+  # 남겨 두면 실패한 회차마다 /tmp 에 쌓인다.
   if [ "$KEEP" -eq 1 ] || printf '%s\n' "$res" | grep -q '^[RE]:'; then
+    rm -f "$cfg/.credentials.json"
     printf 'K:%s\n' "$out"
   else
     rm -rf "$sandbox"
