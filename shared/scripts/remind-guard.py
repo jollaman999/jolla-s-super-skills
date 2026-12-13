@@ -66,6 +66,12 @@ def state_path(sid):
 def orders(prompt):
     """프롬프트에서 미리 해 둔 지시로 보이는 문장만 뽑는다."""
     text = re.sub(r"<pasted_content[^>]*>.*?</pasted_content>", " ", prompt, flags=re.S)
+    # 사람이 쓰지 않은 글: 팀원·백그라운드 작업의 완료 알림, ! 명령의 입력·출력, 슬래시 명령 출력.
+    # 팀원 보고 속 "끝나면 원격에 다시 올려서 확인한다" 가 사용자 지시로 저장돼, 묻지 말고 실행하라는 안내와 함께
+    # 다시 보인 적이 있다 (2026-12-13). 닫는 태그가 없으면 그 뒤를 전부 버린다.
+    text = re.sub(r"<(task-notification|bash-input|bash-stdout|bash-stderr|local-command-stdout|"
+                  r"local-command-stderr|local-command-caveat|system-reminder|command-name|"
+                  r"command-message|command-args)\b[^>]*>(?:.*?</\1>|.*)", " ", text, flags=re.S)
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     out = []
     for seg in re.split(r"[\n]+|(?<=[.!])\s+|,\s*", text):
