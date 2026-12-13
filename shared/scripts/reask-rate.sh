@@ -23,14 +23,14 @@
 #   3. 갈래별 건수와 비율, 프로젝트별 건수, 갈래마다 예를 낸다.
 #   같은 세션에서 같은 지시를 다시 보낸 건수도 낸다. 이것은 모델을 안 부르므로 --dry-run 에서도 나온다.
 #
-# 결과 폴더: pairs.json(뽑은 쌍), labels.json(분류), summary.txt(이 화면에 낸 것)
+# 결과 폴더: pairs.json(뽑은 쌍), labels.json(분류), summary.txt(이 화면에 낸 것), raw-*.txt(분류기 응답 원문)
 #   대화 원문이 들어가므로 repo 에 두지 않는다. 기본 위치가 설정 폴더 아래인 이유다.
 # 정답 파일: 한 줄에 {"sess": 세션 id 앞 8자, "ts": "YYYY-MM-DDTHH:MM", "u": 사용자 메시지 앞 40자, "miss": 0|1}
 #   분류기는 다음 메시지를 보고 짐작하므로 틀린다. 정답과 맞춰 본 정밀도(되물음이라고 한 것 중 맞은 비율)를
 #   같이 내야 숫자를 읽을 수 있다. 2026-12-06 표본 45건에서 첫 분류 지시문은 정밀도 약 68% 였다.
 #
 # env: CLAUDE_CONFIG_DIR (기본 $HOME/.claude)
-# exit: 0=끝남  1=분류 묶음 일부 실패  2=python·claude 가 없음, 기록 폴더 없음, 사용법 오류
+# exit: 0=끝남  1=다시 물어도 분류 못 한 쌍이 있음  2=python·claude 가 없음, 기록 폴더 없음, 사용법 오류
 set -uo pipefail
 
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -88,7 +88,7 @@ def view(text):
     return "\n".join(v)[:700]
 
 pairs = []
-for f in glob.glob(os.path.join(cfg, "projects", "*", "*.jsonl")):
+for f in sorted(glob.glob(os.path.join(cfg, "projects", "*", "*.jsonl"))):
     proj = os.path.basename(os.path.dirname(f))
     if projs and not any(p in proj for p in projs):
         continue
@@ -127,12 +127,25 @@ for f in glob.glob(os.path.join(cfg, "projects", "*", "*.jsonl")):
                 if last and since <= ts[:10] <= until:
                     pairs.append(dict(proj=proj, sess=os.path.basename(f)[:8], ts=ts, a=view(last), u=u[:300]))
                 last = None
+# 이어 연 세션(--resume)의 기록 파일은 앞 대화를 그대로 다시 담는다. 시각과 사용자 메시지가 같은 쌍은 하나로 센다.
+# 정답 표본은 세션 id 로 짝을 맞추므로, 버린 쪽의 키도 남긴 쌍을 가리키게 둔다 (alias).
+seen, uniq, alias = {}, [], {}
+for p in pairs:
+    k = (p["ts"], p["u"])
+    if k in seen:
+        alias[(p["sess"], p["ts"], p["u"][:40])] = seen[k]
+        continue
+    seen[k] = p
+    uniq.append(p)
+dup = len(pairs) - len(uniq)
+pairs = uniq
 pairs.sort(key=lambda x: x["ts"])
 for i, p in enumerate(pairs):
     p["i"] = i
 nsess = len({p["sess"] for p in pairs})
 shown_until = os.environ["RR_UNTIL"] or "지금"
-print(f"기간 {since} ~ {shown_until}, 세션 {nsess}개, 응답-다음 메시지 {len(pairs)}쌍")
+print(f"기간 {since} ~ {shown_until}, 세션 {nsess}개, 응답-다음 메시지 {len(pairs)}쌍"
+      + (f" (이어 연 세션에 겹친 {dup}쌍은 뺌)" if dup else ""))
 
 # 같은 지시를 다시 보낸 경우. 미뤄 둔 지시("끝나면 ~해")를 잊으면 사용자가 같은 말을 또 보낸다 (remind-guard 가 줄이려는 것).
 # 같은 세션에서 15메시지 안에 앞 120자가 70% 넘게 같은 메시지가 다시 오면 한 번으로 센다. 모델을 부르지 않는다.
@@ -174,31 +187,47 @@ a 가 그 내용을 이미 분명히 말했거나, u 가 새 주제·새 요청�
 """
 TOOLS = "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,Task"
 
-def classify(batch):
+def ask(batch, tag):
+    # 분류기 응답 원문을 남긴다. 일부만 돌아온 이유를 나중에 볼 수 있게 한다.
     body = json.dumps([dict(i=p["i"], a=p["a"], u=p["u"]) for p in batch], ensure_ascii=False)
     try:
         r = subprocess.run(["claude", "-p", "--model", model, "--disallowedTools", TOOLS],
                            input=PROMPT + "\n" + body, capture_output=True, text=True, timeout=600,
                            cwd=out)
-        m = re.search(r"\[.*\]", r.stdout, re.S)
-        return {int(x["i"]): str(x["l"]) for x in json.loads(m.group(0))}
+        raw = r.stdout
+    except Exception as e:
+        raw = f"(실행 실패: {e})"
+    open(os.path.join(out, f"raw-{tag}.txt"), "w").write(raw)
+    want = {p["i"] for p in batch}
+    try:
+        m = re.search(r"\[.*\]", raw, re.S)
+        got = {int(x["i"]): str(x["l"]) for x in json.loads(m.group(0))}
     except Exception:
-        return None
+        got = {}
+    return {i: l for i, l in got.items() if i in want}
+
+def classify(job):
+    # 받은 개수가 묶음보다 적으면 빠진 쌍만 한 번 다시 묻는다. 그래도 빠진 쌍은 분류 못 함으로 센다.
+    # 예전에는 받은 것만 성공으로 세서, 80쌍 중 9쌍만 돌아온 묶음도 실패 없이 넘어갔다 (2026-12-09).
+    k, batch = job
+    got = ask(batch, f"{k}")
+    rest = [p for p in batch if p["i"] not in got]
+    if rest:
+        got.update(ask(rest, f"{k}-retry"))
+    return got, len(batch) - len(got)
 
 labels, failed = {}, 0
 batches = [pairs[k:k + B] for k in range(0, len(pairs), B)]
 with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
-    for res in ex.map(classify, batches):
-        if res is None:
-            failed += 1
-        else:
-            labels.update(res)
+    for res, miss_n in ex.map(classify, enumerate(batches)):
+        labels.update(res)
+        failed += miss_n
 
 MISS = ("status", "decision", "missing", "undefined", "concept", "contradiction")
 lines = []
 say = lambda s="": lines.append(s)
 n = len(labels)
-say(f"분류됨 {n}/{len(pairs)}쌍" + (f", 실패한 묶음 {failed}개 ({B}쌍씩)" if failed else ""))
+say(f"분류됨 {n}/{len(pairs)}쌍" + (f", 다시 물어도 분류 못 한 쌍 {failed}개 (분류기 원문: raw-*.txt)" if failed else ""))
 if n:
     cnt = collections.Counter(labels.values())
     miss = sum(cnt[k] for k in MISS)
@@ -211,6 +240,7 @@ if n:
     if gold_path and os.path.isfile(gold_path):
         key = lambda d: (d["sess"], d["ts"], d["u"][:40])
         idx = {key(p): p["i"] for p in pairs}
+        idx.update({k: p["i"] for k, p in alias.items()})
         tp = fp = fn = tn = 0
         for ln in open(gold_path, encoding="utf-8"):
             try:
