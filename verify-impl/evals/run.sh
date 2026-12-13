@@ -916,6 +916,8 @@ run_once() { # <케이스이름> <규칙파일> <프롬프트파일>
   local name="$1" rule="$2" txt="$3"
   local sandbox cfg proj out before
   sandbox=$(mktemp -d); cfg="$sandbox/.claude"; proj="$sandbox/proj"
+  # 중간에 멈춰도 로그인 정보 사본을 지울 수 있게, 로그인 정보를 넣기 전에 이 폴더를 적어 둔다
+  printf '%s\n' "$sandbox" >> "$SANDBOXES"
   mkdir -p "$cfg" "$proj"
   [ -f "$CREDS" ] && { cp "$CREDS" "$cfg/.credentials.json"; chmod 600 "$cfg/.credentials.json"; }
 
@@ -1047,8 +1049,31 @@ if [ -n "$OUTDIR" ]; then
   OUTD="$OUTDIR"
 else
   OUTD=$(mktemp -d)
-  trap 'rm -rf "$OUTD"' EXIT
 fi
+
+# 이번 실행이 만든 샌드박스 목록. 끝날 때는 물론, Ctrl-C·kill 로 중간에 멈춰도 그 안의 로그인 정보 사본을 지운다.
+# 전에는 멈춘 회차의 폴더에 사본이 남았다 (2026-12-14). 통과한 회차의 폴더는 이미 지워져 있어 rm -f 가 그냥 지나간다.
+SANDBOXES=$(mktemp)
+scrub_creds() {
+  local sb
+  while IFS= read -r sb; do
+    [ -n "$sb" ] && rm -f "$sb/.claude/.credentials.json"
+  done < "$SANDBOXES"
+  rm -f "$SANDBOXES"
+}
+on_exit() {
+  scrub_creds
+  [ -n "$OUTDIR" ] || rm -rf "$OUTD"
+}
+# 신호로 멈출 때는 돌고 있는 케이스(백그라운드 작업)도 같이 멈춘 뒤 EXIT 로 정리한다
+on_signal() {
+  local j
+  for j in $(jobs -p); do kill "$j" 2>/dev/null; done
+  exit "$1"
+}
+trap on_exit EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 # 케이스끼리는 샌드박스가 따로라 같이 돌려도 안 부딪힌다.
 # 다만 동시에 너무 많이 띄우면 세션이 느려져 제한 시간에 걸린다.
