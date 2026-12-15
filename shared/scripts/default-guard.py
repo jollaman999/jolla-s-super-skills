@@ -30,6 +30,12 @@
 #   2. 같은 차례(마지막 사용자 메시지 뒤)에 같은 변경을 되돌린 기록이 있으면 확인 창을 띄운다(ask).
 #      창의 글은 사용자에게 쓴다: 값마다 그 줄의 주석이나 help= 를 뜻으로 붙이고, 참/거짓은 켜짐·꺼짐으로 풀어 쓴다.
 #   세션 기록(transcript_path)을 못 읽으면 1 을 건너뛰고 바로 확인 창을 띄운다. 같은 수정을 끝없이 되돌리지 않기 위해서다.
+# 팀원(서브에이전트) 안에서 걸렸을 때 (2026-12-15):
+#   팀원의 transcript_path 는 <세션>/subagents/agent-*.jsonl 이다. 거기 첫 "user" 메시지는 팀장이 쓴 작업 지시라
+#   그것을 사용자 요청으로 읽으면 안 된다. 그래서 요청 대조는 부모 세션 기록(<세션>.jsonl)의 사람 메시지로 한다.
+#   또 팀원은 사용자에게 설명을 쓸 수 없어서, 다시 시도해도 확인 창을 띄우지 않고 늘 되돌린다(deny).
+#   팀원이 다시 시도할 때마다 맥락 없는 확인 창이 사용자 화면에 떠서, 사용자가 "계속 묻는다" 고 했다.
+#   되돌리는 글은 다시 시도하지 말고 팀장에게 넘기라고 한다. 팀장은 사용자 대화가 보이는 세션이라 위 1·2 를 그대로 탄다.
 # 출력: 걸렸을 때만 permissionDecision(deny 또는 ask)을 담은 JSON 한 줄. 나머지는 아무것도 안 낸다.
 # 언제나 0 으로 끝난다. 이 훅이 깨지면 묻지 않고 통과시킨다.
 import difflib
@@ -88,6 +94,17 @@ def label_key(key):
 def is_config(path):
     base = os.path.basename(path or "")
     return bool(CONFIG_FILE.search(base) or COMPOSE_FILE.match(base) or APP_CONF_FILE.match(base))
+
+
+# 팀원(서브에이전트) 기록: <프로젝트>/<세션 id>/subagents/agent-<id>.jsonl
+SUBAGENT_TRANSCRIPT = re.compile(r"[\\/]subagents[\\/]agent-[^\\/]+\.jsonl$")
+
+
+def parent_transcript(path):
+    """팀원 기록이면 부모 세션 기록 경로(<세션 id>.jsonl), 아니면 빈 문자열."""
+    if not path or not SUBAGENT_TRANSCRIPT.search(path):
+        return ""
+    return os.path.dirname(os.path.dirname(path)) + ".jsonl"
 
 
 BOOL = re.compile(r"^(?:true|false|on|off|yes|no|enabled|disabled)$", re.I)
@@ -519,15 +536,27 @@ def main():
     # 판정 사례 20개 x 3번에서 sonnet 은 60건 다 맞았고 haiku 는 괜히 물음 8건·영어 답 6건이었다 (2026-12-07)
     # 처음 판정 글은 D21 의 "문제가 가지 않도록 검토해서 고쳐줘" 를 허락으로 읽어 3번 다 기능이 꺼졌다. 막연한 요청은 허락이 아니라고
     # 적은 뒤 그런 사례 10개를 더한 30개 x 3번에서 90건 다 맞았다
-    found, extra = requested(found, data.get("transcript_path") or "")
+    tpath = data.get("transcript_path") or ""
+    parent = parent_transcript(tpath)
+    in_agent = bool(parent or data.get("agent_id"))
+    found, extra = requested(found, parent or tpath)
     if not found:
         return
     shown = [show(f) + (f" ({extra[i]})" if i in extra else "") for i, f in enumerate(found[:MAX_SHOW])]
     more = f" 외 {len(found) - MAX_SHOW}건" if len(found) > MAX_SHOW else ""
     key = hashlib.sha1("\n".join(sorted(shown)).encode("utf-8")).hexdigest()[:10]
     mark = f"[default-guard:설명 먼저 {key}]"
-    asked = explained_before(data.get("transcript_path") or "", mark)
-    if asked is False:
+    asked = explained_before(tpath, mark)
+    if in_agent:
+        # 팀원은 사용자에게 설명을 못 쓴다. 확인 창을 띄우면 맥락 없는 창만 사용자에게 간다. 늘 되돌리고 팀장에게 넘기게 한다
+        reason = (
+            f"{mark} {where}은 의도대로 도는 기본값·기능 스위치를 바꿉니다: " + "; ".join(shown) + more + ". "
+            "팀원(서브에이전트) 안이라 사용자에게 설명하고 확인받을 수 없습니다. 이 수정을 다시 시도하지 마세요 "
+            "(다시 시도해도 같은 이유로 되돌립니다). 이 변경은 빼고 나머지 작업을 계속한 뒤, 결과에 "
+            "파일 경로, 바뀌는 값마다 전 → 후, 왜 바꾸려 했는지를 적어 팀장에게 넘기세요. 팀장이 사용자에게 설명하고 적용합니다."
+        )
+        decision = "deny"
+    elif asked is False:
         # 처음 걸림: 확인 창 대신 Claude 에게 되돌려, 무엇을 왜 바꾸는지 사용자에게 먼저 글로 쓰게 한다.
         # 확인 창(ask)의 글은 사용자에게만 가서 Claude 는 못 본다. 수정 직전 훅이 받는 기록에는
         # 지금 쓰는 응답이 아직 안 들어 있어(2026-12-06 실측), 설명을 썼는지 확인할 수 없다. 그래서 한 번 되돌린다.

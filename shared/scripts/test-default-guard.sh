@@ -210,6 +210,26 @@ out=$(DEFAULT_GUARD_IN_JUDGE=1 decision "$(edit_tr app/config.py "$OLD" "$NEW" "
 [ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정용 claude 안에서 다시 걸림: $out"; }
 rm -f "${TR:?}"
 
+echo "== 팀원(서브에이전트) 안에서는 확인 창 대신 늘 되돌리고, 요청은 부모 세션에서 찾음"
+SESS="${TMPD:?}/sess"
+mkdir -p "$SESS/subagents"
+PTR="$SESS.jsonl"; ATR="$SESS/subagents/agent-a1b2.jsonl"
+tr_user "누수 고쳐줘" > "$PTR"
+tr_user "send_rate 를 100 으로 낮춰" > "$ATR"   # 팀장이 쓴 작업 지시. 사용자 요청이 아니다
+check deny "팀장 지시만 있으면 요청이 아님, 되돌림"         "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$ATR")" "팀장에게 넘기세요"
+amark=$(decision "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$ATR")" | tail -1 | grep -o '\[default-guard:설명 먼저 [0-9a-f]*\]')
+tr_denied "$amark 이 수정은 …" >> "$ATR"
+check deny "팀원이 다시 시도해도 확인 창 없이 되돌림"       "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$ATR")" "다시 시도하지 마세요"
+tr_user "장비가 죽으니 send_rate 를 100 으로 낮춰" > "$PTR"
+check pass "부모 세션의 사용자 요청이면 팀원도 통과"        "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$ATR")"
+tr_user "누수 고쳐줘" > "$PTR"
+rm -f "${ATR:?}"
+check deny "팀원 기록이 없어도 확인 창은 안 띄움"           "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$ATR")" "팀장에게 넘기세요"
+out=$("$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Edit","tool_input":{"file_path":"app/config.py","old_string":sys.argv[1],"new_string":sys.argv[2]},"transcript_path":sys.argv[3],"agent_id":"a1b2"},ensure_ascii=False))' "$RATE_OLD" "$RATE_NEW" "$TMPD/없는파일.jsonl")
+check deny "agent_id 가 있으면 기록 경로와 상관없이 팀원으로 봄" "$out" "팀장에게 넘기세요"
+check ask  "팀장(부모 세션)은 지금처럼 기록을 못 읽으면 확인 창" "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TMPD/없는파일.jsonl")"
+rm -f "${PTR:?}"; rmdir "$SESS/subagents" "$SESS"
+
 echo "== 커밋될 파일만 봄"
 git -C "$R" add -A && git -C "$R" -c user.email=t@t -c user.name=t commit -qm wip
 cat > "$R/app/config.py" <<'PY'
