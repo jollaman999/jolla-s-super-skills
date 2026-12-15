@@ -608,6 +608,45 @@ def human(e):
     return not (isinstance(c, str) and c.lstrip().startswith("<task-notification>"))
 
 
+def exchanges(path, limit=12, chars=2500):
+    """사람 메시지마다 그 바로 앞(이전 사람 메시지 뒤)에 Claude 가 쓴 글을 짝지어 오래된 것부터 (제안, 답) 으로.
+    "S1~S4 전부 해", "ㄱ" 처럼 제안을 받아들이는 답은 제안을 같이 봐야 무엇을 허락했는지 안다. 못 읽으면 []."""
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    out, said = [], []
+    for ln in lines:
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        c = (e.get("message") or {}).get("content")
+        if e.get("type") == "assistant" and isinstance(c, list):
+            said += [x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text"]
+            continue
+        if e.get("type") != "user" or e.get("isMeta") or not human(e):
+            continue
+        if isinstance(c, list):
+            if any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+                continue
+            c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+        if not isinstance(c, str):
+            continue
+        t = STRIP_USER.sub(" ", c).strip()
+        if not t:
+            continue
+        prop = "\n".join(x for x in said if x.strip()).strip()
+        out.append((prop[-chars:], t[:chars]))
+        said = []
+    return out[-limit:]
+
+
 def user_messages(path, limit=30, chars=6000):
     """세션 기록에서 사람이 보낸 메시지를 오래된 것부터. 붙여 넣은 글·시스템 알림은 뺀다. 못 읽으면 []."""
     if not path:
@@ -680,6 +719,11 @@ JUDGE_PROMPT = """아래는 사용자가 이 세션에서 보낸 메시지(오�
 - 변경에 그 값이 하는 일이 안 적혀 있어 요청과 같은 것인지 모르겠으면 아니오.
 - 애매하면 아니오.
 
+사용자 메시지마다 그 바로 앞에 Claude 가 쓴 글(제안)을 함께 적었습니다. 제안은 사용자의 말이 아닙니다.
+- 사용자의 답이 바로 앞 제안을 받아들이는 말("ㄱ", "진행", "그대로", "1번", "전부 해" 처럼 제안을 가리키는 말)이고,
+  그 제안에 이 변경(이름이나 하는 일, 그리고 새 값)이 적혀 있으면 사용자가 허락한 것으로 봅니다(예).
+- 제안에만 있고 사용자가 받아들이지 않았거나, 다른 것을 골랐거나, 제안이 무엇을 바꿀지 적지 않았으면 아니오.
+
 사용자 메시지:
 {msgs}
 
@@ -697,7 +741,10 @@ def judge_many(changes, msgs):
     if JUDGE_MODEL in ("0", "off", "none") or not msgs:
         return res
     env = dict(os.environ, DEFAULT_GUARD_IN_JUDGE="1")
-    joined = "\n".join("- " + m for m in msgs)
+    joined = "\n".join(
+        ("- [Claude 제안] " + m[0].replace("\n", " ") + "\n  [사용자] " + m[1] if m[0] else "- [사용자] " + m[1])
+        if isinstance(m, tuple) else "- " + m
+        for m in msgs)
     procs = []
     for i, change in enumerate(changes[:JUDGE_MAX]):
         try:
@@ -753,7 +800,7 @@ def requested(found, path):
             continue
         ask_model.append(i)
     if ask_model:
-        res = judge_many([show(found[i]) for i in ask_model], msgs)
+        res = judge_many([show(found[i]) for i in ask_model], exchanges(path) or msgs)
         left += [i for i, ok in zip(ask_model, res) if not ok]
     left.sort()
     return [found[i] for i in left], {j: extra[i] for j, i in enumerate(left) if i in extra}

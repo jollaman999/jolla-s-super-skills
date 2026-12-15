@@ -22,7 +22,7 @@ PASS=0; FAIL=0
 # FAKE_JUDGE 에 든 답(기본 아니오)을 내고, 불릴 때마다 FAKE_LOG 에 한 줄 적는다
 FAKEBIN=$(mktemp -d)
 export FAKE_LOG="${FAKEBIN:?}/calls.log"
-printf '#!/bin/sh\ncat >/dev/null\necho call >> "$FAKE_LOG"\nsleep "${FAKE_SLEEP:-0}"\necho "${FAKE_JUDGE:-아니오}"\n' > "$FAKEBIN/claude"
+printf '#!/bin/sh\ncat > "${FAKE_IN:-/dev/null}"\necho call >> "$FAKE_LOG"\nsleep "${FAKE_SLEEP:-0}"\necho "${FAKE_JUDGE:-아니오}"\n' > "$FAKEBIN/claude"
 chmod +x "$FAKEBIN/claude"
 export PATH="$FAKEBIN:$PATH"
 calls() { [ -f "$FAKE_LOG" ] && wc -l < "$FAKE_LOG" | tr -d ' ' || echo 0; }
@@ -217,6 +217,21 @@ out=$(DEFAULT_GUARD_TIMEOUT=2 FAKE_SLEEP=10 FAKE_JUDGE=예 decision "$(many_tr 1
 out=$(DEFAULT_GUARD_IN_JUDGE=1 decision "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" | head -1)
 [ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정용 claude 안에서 다시 걸림: $out"; }
 rm -f "${TR:?}"
+
+echo "== 바로 앞 Claude 제안을 받아들인 짧은 답"
+tr_assistant() { "$PY" -c 'import json,sys; print(json.dumps({"type":"assistant","message":{"content":[{"type":"text","text":sys.argv[1]}]}},ensure_ascii=False))' "$1"; }
+export FAKE_IN="${TMPD:?}/judge-in.txt"
+tr_user "어떻게 하면 좋을까" > "$TR"
+tr_assistant "S3: send_rate 를 20000 에서 100 으로 낮춥니다. 고르시면 바로 하겠습니다." >> "$TR"
+tr_user "S1~S4 전부 지금 해" >> "$TR"
+out=$(FAKE_JUDGE=예 decision "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")" | head -1)
+[ "$out" = "pass" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  제안을 받아들인 답에 모델이 예라고 했는데 $out"; }
+grep -qF "[Claude 제안] S3: send_rate 를 20000 에서 100 으로" "$FAKE_IN" && grep -qF "[사용자] S1~S4 전부 지금 해" "$FAKE_IN" && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정 입력에 제안과 답이 짝으로 없음: $(head -c 300 "$FAKE_IN")"; }
+c0=$(calls)
+check deny "제안에만 있는 이름·값은 글자 대조로 통과시키지 않음" "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")"
+[ "$(calls)" -gt "$c0" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  제안 글로 글자 대조가 통과됨(모델을 안 부름)"; }
+unset FAKE_IN
+rm -f "${TMPD:?}/judge-in.txt"
 
 echo "== 팀원(서브에이전트) 안에서는 확인 창 대신 늘 되돌리고, 요청은 부모 세션에서 찾음"
 SESS="${TMPD:?}/sess"
