@@ -109,13 +109,13 @@ def parent_transcript(path):
 
 BOOL = re.compile(r"^(?:true|false|on|off|yes|no|enabled|disabled)$", re.I)
 # key = value / "key": value / key: value. key 는 영문 식별자로 시작해야 한다 (마크다운 목록 "- 설명: ..." 을 빼려고)
-KV = re.compile(r"""^\s*(?:(?:const|var|val|let|export|final|static|public|private|internal)\s+)*["']?([A-Za-z_][\w.-]*)["']?\s*(?::\s*[A-Za-z_][\w\[\], .]*)?\s*(?:=|:)(?!=)\s*(.+?)\s*$""")
+KV = re.compile(r"""^\s*(?:(?:const|var|val|let|export|final|static|public|private|internal|pub(?:\([\w:]+\))?)\s+)*["']?([A-Za-z_][\w.-]*)["']?\s*(?::\s*[A-Za-z_][\w\[\], .]*)?\s*(?:=|:)(?!=)\s*(.+?)\s*$""")
 # yaml 에는 타입 표기(name: Type = 값)가 없다. 있으면 "image: app:1.2" 를 image 키에 app 타입, 값 1.2 로 읽는다
 KV_YAML = re.compile(r"""^\s*["']?([A-Za-z_][\w.-]*)["']?\s*(?:=|:)(?!=)\s*(.+?)\s*$""")
 PY_FLAG = re.compile(r"""add_argument\(\s*["'](-{1,2}[\w-]+)["']""")
 GO_FLAG = re.compile(r"""(?:\bflag|\bfs|\bflags|\bFlags\(\))\.(?:Bool|Int|Int64|Uint|Uint64|String|Duration|Float64)(?:Var)?P?\(\s*(?:&?[\w.]+\s*,\s*)?"([\w-]+)"\s*,\s*(?:"[^"]*"\s*,\s*)?([^,)]+)""")
 PY_KW = re.compile(r"""\b(default|action|const)\s*=\s*([^,)]+)""")
-COMMIT = re.compile(r"""(?:^|[;&|(]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+)?git((?:\s+-[Cc]\s+\S+)*)\s+commit\b""")
+COMMIT = re.compile(r"""(?:^|[;&|(]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+)?git((?:\s+-[Cc]\s+\S+)*)\s+commit(?![\w-])""")
 MAX_SHOW = 6
 TRANSCRIPT_TAIL = 4 << 20
 # 리터럴 값만 본다. 다른 변수·식을 넣는 줄(x = y.z, a = f(b))은 기본값이 아니라 코드다
@@ -598,6 +598,16 @@ NUM = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
 NEG = re.compile(r"지\s*마|지\s*말|말고|그대로|두고|건드리|손대|빼고|제외|안\s*돼|않")
 
 
+def human(e):
+    """사람이 보낸 메시지인가. 팀원 완료 알림·예약 실행 같은 자동 메시지는 origin.kind 가 human 이 아니다.
+    origin 이 없는 옛 기록은 내용이 <task-notification> 으로 시작하는지로 가린다."""
+    kind = (e.get("origin") or {}).get("kind")
+    if kind is not None:
+        return kind == "human"
+    c = (e.get("message") or {}).get("content")
+    return not (isinstance(c, str) and c.lstrip().startswith("<task-notification>"))
+
+
 def user_messages(path, limit=30, chars=6000):
     """세션 기록에서 사람이 보낸 메시지를 오래된 것부터. 붙여 넣은 글·시스템 알림은 뺀다. 못 읽으면 []."""
     if not path:
@@ -615,7 +625,7 @@ def user_messages(path, limit=30, chars=6000):
             e = json.loads(ln)
         except ValueError:
             continue
-        if e.get("type") != "user" or e.get("isMeta"):
+        if e.get("type") != "user" or e.get("isMeta") or not human(e):
             continue
         c = (e.get("message") or {}).get("content")
         if isinstance(c, list):
@@ -767,7 +777,7 @@ def explained_before(path, mark):
             e = json.loads(ln)
         except ValueError:
             continue
-        if e.get("type") == "user" and not e.get("isMeta"):
+        if e.get("type") == "user" and not e.get("isMeta") and human(e):
             c = (e.get("message") or {}).get("content")
             if isinstance(c, str) or (isinstance(c, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c)):
                 return False   # 사람이 보낸 메시지까지 거슬러 올라왔는데 없음: 이번 차례에서 처음이다

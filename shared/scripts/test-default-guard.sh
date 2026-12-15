@@ -67,6 +67,10 @@ expect ask  "Kotlin val"                           "$(edit app/Client.kt 'val TI
 expect ask  "Kotlin const val 스위치"               "$(edit app/Client.kt 'const val ENABLED = true' 'const val ENABLED = false')"
 expect ask  "Kotlin 타입 붙은 private const val"    "$(edit app/Client.kt 'private const val RETRY_MAX: Int = 3' 'private const val RETRY_MAX: Int = 0')"
 expect ask  "Kotlin 설정 object 안의 상수"          "$(edit app/Config.kt '    const val TIMEOUT = 40' '    const val TIMEOUT = 5')"
+expect ask  "Rust pub const"                       "$(edit src/adapt.rs 'pub const MIN_ACTIVE_TICKS: u32 = 10;' 'pub const MIN_ACTIVE_TICKS: u32 = 30;')"
+out=$(edit src/adapt.rs 'pub const MIN_ACTIVE_TICKS: u32 = 10;' 'pub const MIN_ACTIVE_TICKS: u32 = 30;' | "$PY" "$HOOK")
+printf '%s' "$out" | grep -qF 'MIN_ACTIVE_TICKS: 10 → 30' && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  pub const 를 값 변경(10 → 30)이 아니라 다르게 봄: $(printf '%s' "$out" | cut -c1-200)"; }
+expect ask  "Rust pub(crate) const"                "$(edit src/adapt.rs 'pub(crate) const TIMEOUT_MS: u64 = 30;' 'pub(crate) const TIMEOUT_MS: u64 = 5;')"
 expect ask  "식이던 값을 리터럴로 바꿈"           "$(edit app/client.py 'TIMEOUT = float(os.environ.get("T") or 40)' 'TIMEOUT = 5')"
 echo "== Edit: 결함 수정·코드·문서"
 expect pass "Go cmp.Or 로 감쌈, 따옴표 친 같은 값"   "$(edit app/client.go 'var DialTimeout = 40' 'var DialTimeout = cmp.Or(os.Getenv("T"), "40")')"
@@ -116,6 +120,7 @@ DEFAULTS = {
 PY
 expect ask  "heredoc 으로 다시 쓴 설정이 든 커밋" "$(bash_in "$R" 'git add -A && git commit -qm "fix: safer defaults"')"
 expect ask  "-C 로 repo 를 가리킨 커밋"          "$(bash_in "$TMPD" 'git -C repo commit -am x')"
+expect pass "git commit-tree 는 커밋이 아님"       "$(bash_in "$R" 'git add -A && t=$(git write-tree) && git commit-tree "$t" -p HEAD -m tmp')"
 expect pass "commit 이 아닌 git 명령"           "$(bash_in "$R" 'git diff HEAD')"
 expect pass "따옴표 안의 git commit 낱말"        "$(bash_in "$R" 'echo "run git commit later"')"
 git -C "$R" checkout -q -- app/config.py
@@ -151,6 +156,9 @@ mark=$(printf '%s\n' "$first" | tail -1 | grep -o '\[default-guard:설명 먼저
 tr_denied "$mark 이 수정은 …" >> "$TR"
 check ask  "같은 차례에 같은 변경이 다시 오면 확인 창" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "바뀌는 기능·기본값:"
 check ask  "확인 창에 주석에서 가져온 뜻과 켜짐·꺼짐" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "harvest(교차 서브넷 MAC 수집): 켜짐(True) → 꺼짐(False)"
+tr_note() { "$PY" -c 'import json,sys; print(json.dumps({"type":"user","origin":{"kind":"task-notification"},"message":{"content":"<task-notification>\n<task-id>x</task-id>\n"+sys.argv[1]+"\n</task-notification>"}},ensure_ascii=False))' "$1"; }
+tr_note "팀원이 끝남" >> "$TR"
+check ask  "사이에 팀원 완료 알림이 와도 같은 차례로 봄" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "바뀌는 기능·기본값:"
 tr_user "다른 것도 고쳐줘" >> "$TR"
 check deny "사용자가 새 메시지를 보낸 뒤면 다시 처음" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")"
 check deny "다른 변경이면 처음"                      "$(edit_tr app/config.py '    "send_rate": 20000,' '    "send_rate": 100,' "$TR")"
