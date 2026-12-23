@@ -22,7 +22,7 @@ PASS=0; FAIL=0
 # FAKE_JUDGE 에 든 답(기본 아니오)을 내고, 불릴 때마다 FAKE_LOG 에 한 줄 적는다
 FAKEBIN=$(mktemp -d)
 export FAKE_LOG="${FAKEBIN:?}/calls.log"
-printf '#!/bin/sh\ncat > "${FAKE_IN:-/dev/null}"\necho call >> "$FAKE_LOG"\nsleep "${FAKE_SLEEP:-0}"\necho "${FAKE_JUDGE:-아니오}"\n' > "$FAKEBIN/claude"
+printf '#!/bin/sh\ncat > "${FAKE_IN:-/dev/null}"\n[ -z "${FAKE_ARGS:-}" ] || echo "$*" > "$FAKE_ARGS"\necho call >> "$FAKE_LOG"\nsleep "${FAKE_SLEEP:-0}"\necho "${FAKE_JUDGE:-아니오}"\n' > "$FAKEBIN/claude"
 chmod +x "$FAKEBIN/claude"
 export PATH="$FAKEBIN:$PATH"
 calls() { [ -f "$FAKE_LOG" ] && wc -l < "$FAKE_LOG" | tr -d ' ' || echo 0; }
@@ -131,6 +131,7 @@ echo "== 처음엔 Claude 에게 되돌리고, 같은 차례의 두 번째에 �
 TR="${TMPD:?}/t.jsonl"
 mkdir -p "$TMPD"
 tr_user() { "$PY" -c 'import json,sys; print(json.dumps({"type":"user","message":{"content":sys.argv[1]}},ensure_ascii=False))' "$1"; }
+tr_say() { "$PY" -c 'import json,sys; print(json.dumps({"type":"assistant","message":{"content":[{"type":"text","text":sys.argv[1]}]}},ensure_ascii=False))' "$1"; }
 tr_denied() { "$PY" -c 'import json,sys; print(json.dumps({"type":"user","message":{"content":[{"type":"tool_result","content":sys.argv[1],"is_error":True}]}},ensure_ascii=False))' "$1"; }
 edit_tr() { # <파일> <old> <new> <기록>
   "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Edit","tool_input":{"file_path":sys.argv[1],"old_string":sys.argv[2],"new_string":sys.argv[3]},"transcript_path":sys.argv[4]},ensure_ascii=False))' "$1" "$2" "$3" "$4"
@@ -161,6 +162,10 @@ tr_note "팀원이 끝남" >> "$TR"
 check ask  "사이에 팀원 완료 알림이 와도 같은 차례로 봄" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "바뀌는 기능·기본값:"
 tr_user "다른 것도 고쳐줘" >> "$TR"
 check deny "사용자가 새 메시지를 보낸 뒤면 다시 처음" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")"
+tr_user "누수 고쳐줘" > "$TR"; tr_denied "$mark 이 수정은 …" >> "$TR"; tr_say "harvest 를 끄면 교차 서브넷 MAC 이 안 모입니다. 1. 끕니다" >> "$TR"; tr_user "1" >> "$TR"
+check ask  "설명에 사용자가 답한 뒤의 재시도는 확인 창" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")" "바뀌는 기능·기본값:"
+for _i in 2 3 4; do tr_say "답" >> "$TR"; tr_user "다른 일 $_i" >> "$TR"; done
+check deny "설명 뒤 사용자 메시지가 3개를 넘으면 다시 처음" "$(edit_tr app/config.py "$OLD" "$NEW" "$TR")"
 check deny "다른 변경이면 처음"                      "$(edit_tr app/config.py '    "send_rate": 20000,' '    "send_rate": 100,' "$TR")"
 check ask  "기록을 못 읽으면 바로 확인 창"            "$(edit_tr app/config.py "$OLD" "$NEW" "$TMPD/없는파일.jsonl")"
 check ask  "argparse help 를 뜻으로 붙임"             "$(edit app/main.py '    ap.add_argument("--no-harvest", action="store_true", help="교차 서브넷 수집 끄기")' '    ap.add_argument("--harvest", action="store_true", help="교차 서브넷 수집 켜기")')" "교차 서브넷 수집 끄기"
@@ -231,6 +236,9 @@ c0=$(calls)
 check deny "제안에만 있는 이름·값은 글자 대조로 통과시키지 않음" "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")"
 [ "$(calls)" -gt "$c0" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  제안 글로 글자 대조가 통과됨(모델을 안 부름)"; }
 unset FAKE_IN
+FAKE_ARGS="$TMPD/judge-args.txt" decision "$(edit_tr app/config.py "$RATE_OLD" "$RATE_NEW" "$TR")" >/dev/null
+grep -qF -- "--no-session-persistence" "$TMPD/judge-args.txt" && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  판정용 claude 가 세션 기록을 남김"; }
+rm -f "${TMPD:?}/judge-args.txt"
 rm -f "${TMPD:?}/judge-in.txt"
 
 echo "== 팀원(서브에이전트) 안에서는 확인 창 대신 늘 되돌리고, 요청은 부모 세션에서 찾음"
@@ -319,6 +327,39 @@ PYF="$TMPD/py/scanner.py"; mkdir -p "$TMPD/py"
 printf 'class Opts:\n    harvest: bool = True\n\n    def run(self):\n        timeout = 30\n        return timeout\n' > "$PYF"
 expect ask  "Python 클래스 기본값 (파일로 판단)"      "$(edit "$PYF" '    harvest: bool = True' '    harvest: bool = False')"
 expect pass "Python 메서드 안 대입 (파일로 판단)"     "$(edit "$PYF" '        timeout = 30' '        timeout = 5')"
+
+echo "== 커밋에서 옮긴 상수"
+M="$TMPD/moved"; mkdir -p "$M/src" "$M/tests"; git -C "$M" init -q
+mv_reset() { git -C "$M" checkout -q -f HEAD -- . ; git -C "$M" clean -qfd; }
+printf 'const MAX_DROP: f64 = 0.25;\nconst STATE_FILE: \&str = "update-install.problem";\nfn a() {}\n' | sed 's/\\&/\&/' > "$M/src/a.rs"
+printf 'fn b() {}\n' > "$M/src/b.rs"; printf 'fn t() {}\n' > "$M/tests/t.rs"
+printf 'package a\n\nconst (\n\tMaxRetry = 3\n)\n' > "$M/src/a.go"
+printf 'max_rate: 40\n' > "$M/config.yaml"; printf 'other: 1\n' > "$M/config.test.yaml"
+git -C "$M" add -A && git -C "$M" -c user.email=t@t -c user.name=t commit -qm init
+drop() { sed "/$1/d" "$M/$2" > "$M/x" && mv "$M/x" "$M/$2"; }
+drop MAX_DROP src/a.rs; printf 'pub const MAX_DROP: f64 = 0.25;\n' >> "$M/src/b.rs"
+expect pass "값 그대로 다른 파일로 옮김"            "$(bash_in "$M" 'git commit -qam x')"
+mv_reset; drop MAX_DROP src/a.rs; printf 'pub const MAX_DROP: f64 = 0.25;\n' > "$M/src/new.rs"
+expect pass "새로 만든 파일로 옮김"                 "$(git -C "$M" add -A; bash_in "$M" 'git add -A && git commit -qm x')"
+git -C "$M" reset -q; mv_reset; drop MaxRetry src/a.go; printf 'package a\n\nconst (\n\tMaxRetry = 3\n)\n' > "$M/src/new.go"
+expect pass "Go const 블록의 상수를 새 파일로 옮김"   "$(git -C "$M" add -A; bash_in "$M" 'git add -A && git commit -qm x')"
+git -C "$M" reset -q; mv_reset; drop MAX_DROP src/a.rs; printf 'pub const MAX_DROP: f64 = 0.5;\n' >> "$M/src/b.rs"
+expect ask  "옮기면서 값을 바꿈"                    "$(bash_in "$M" 'git commit -qam x')"
+mv_reset; drop MAX_DROP src/a.rs; printf 'const MAX_DROP: f64 = 0.25;\n' >> "$M/tests/t.rs"
+expect ask  "테스트로만 옮김"                       "$(bash_in "$M" 'git commit -qam x')"
+mv_reset; drop MAX_DROP src/a.rs; printf 'const MAX_SKEW: f64 = 0.25;\n' >> "$M/src/b.rs"
+expect ask  "숫자만 우연히 같은 다른 상수"           "$(bash_in "$M" 'git commit -qam x')"
+mv_reset; drop max_rate config.yaml; printf 'max_rate: 40\n' >> "$M/config.test.yaml"
+expect ask  "설정 key 를 다른 설정 파일로 옮김"      "$(bash_in "$M" 'git commit -qam x')"
+mv_reset; printf 'const DEFAULT_NAME = "update-install.problem"\n' > "$M/src/n.go"; git -C "$M" add -A; git -C "$M" -c user.email=t@t -c user.name=t commit -qm n
+printf 'const InstallProblem = "update-install.problem"\n' > "$M/src/n.go"
+expect pass "긴 문자열 상수의 이름만 바꿈"           "$(bash_in "$M" 'git commit -qam x')"
+mv_reset; printf 'const StateFile = "update-install.problem"\n' > "$M/src/settings.go"; printf 'A = {\n    "harvest": True,\n}\n' > "$M/src/config.py"; printf 'x = 1\n' > "$M/src/c.py"
+git -C "$M" add -A; git -C "$M" -c user.email=t@t -c user.name=t commit -qm s
+printf 'const StateFilePath = "update-install.problem"\n' > "$M/src/settings.go"
+expect pass "settings.go 는 이름만 설정인 코드"       "$(bash_in "$M" 'git commit -qam x')"
+mv_reset; printf 'A = {\n}\n' > "$M/src/config.py"; printf 'x = 1\nharvest = True\n' > "$M/src/c.py"
+expect ask  "설정 코드의 사전 key 는 옮겨도 물음"     "$(bash_in "$M" 'git commit -qam x')"
 
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""

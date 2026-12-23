@@ -17,6 +17,7 @@
 #   - 위 계열 이름의 key 를 지움
 #   - 명령줄 플래그(argparse add_argument, Go flag 패키지)의 기본값·action 이 바뀌거나 플래그가 없어짐
 # 새로 넣기만 한 key·플래그는 동작을 안 바꾸니 보지 않는다.
+# 커밋에서 코드 상수가 값 그대로 다른 파일로 옮겨지거나 이름만 바뀐 것도 보지 않는다 (moved).
 #
 # 사용자가 요청한 변경이면 묻지 않는다 (2026-12-07). 세션 기록에서 사람이 보낸 메시지를 읽어(붙여 넣은 글 빼고)
 #   요청에 이름이나 새 값이 그대로 있으면 글자로 통과, 없으면 claude -p --model sonnet 에게 요청에 든 변경인지 묻는다.
@@ -28,6 +29,8 @@
 #      바뀐 뒤 동작이 어떻게 달라지는지, 안 바꾸면 생기는 일을 사용자에게 먼저 글로 쓰고 다시 시도하게 한다.
 #      확인 창만 띄우면 창에 Claude 에게 쓴 지시문과 "key old -> new" 만 보여 사용자가 무엇을 하려는지 알 수 없었다.
 #   2. 같은 차례(마지막 사용자 메시지 뒤)에 같은 변경을 되돌린 기록이 있으면 확인 창을 띄운다(ask).
+#      되돌린 뒤 Claude 가 글을 쓰고 사용자가 답한 다음의 재시도도 같다 (2026-12-23). 설명에 "1" 로 승인받고 다시 커밋했는데
+#      새 차례라며 또 되돌려서, 사용자에게 직접 커밋해 달라고 넘긴 적이 있다.
 #      창의 글은 사용자에게 쓴다: 값마다 그 줄의 주석이나 help= 를 뜻으로 붙이고, 참/거짓은 켜짐·꺼짐으로 풀어 쓴다.
 #   세션 기록(transcript_path)을 못 읽으면 1 을 건너뛰고 바로 확인 창을 띄운다. 같은 수정을 끝없이 되돌리지 않기 위해서다.
 # 팀원(서브에이전트) 안에서 걸렸을 때 (2026-12-15):
@@ -448,6 +451,29 @@ def commit_scope(cmd):
     return whole, paths
 
 
+DATA_CONF = re.compile(r"\.(?:ya?ml|json|toml|ini|cfg|conf|env|properties)(?:\.[\w-]+)?$|(?:^|/)\.env", re.I)
+TEST_FILE = re.compile(r"(?:^|/)(?:tests?|testdata|__tests__|spec)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)\.[A-Za-z]+$", re.I)
+
+
+def moved(f, added_by_file):
+    """지운 코드 상수가 같은 커밋에 값 그대로 다시 생겼으면 True: 자리나 이름만 바뀌었다.
+    같은 이름(대소문자·_ 무시)이거나, 이름이 달라도 8자 이상 문자열 값이 같으면 옮긴 것으로 본다. 숫자·참거짓은 우연히 같을 수 있어 이름까지 본다.
+    yaml·json 같은 설정 파일의 key 는 어느 파일에 있느냐가 뜻이라 뺀다. settings.go 처럼 이름만 설정인 코드는 사전·구조체의 key 도
+    읽히므로 대문자 상수(MAX_DROP)나 긴 문자열일 때만 옮긴 것으로 본다. 테스트로만 옮긴 것은 실제 코드에서 없어진 것이라 뺀다."""
+    if f["new"] is not None or f["flag"] or DATA_CONF.search(f["path"]):
+        return False
+    long_text = re.match(r"""^(["']).{8,}\1$""", f["old"] or "")
+    const = re.match(r"^[A-Z][A-Z0-9_]{3,}$", f["key"])
+    for path, lines in added_by_file:
+        if DATA_CONF.search(path) or TEST_FILE.search(path) or SKIP_FILE.search(path):
+            continue
+        named = const or not (is_config(path) or is_config(f["path"]))
+        for k, (v, _) in kv_pairs(lines, path).items():
+            if same_value(v, f["old"]) and (long_text or (named and norm(k) == norm(f["key"]))):
+                return True
+    return False
+
+
 def from_commit(cmd, cwd):
     m = COMMIT.search(cmd)
     if not m:
@@ -474,11 +500,15 @@ def from_commit(cmd, cwd):
     except (OSError, subprocess.SubprocessError):
         return []
     out, path, removed, added = [], "", [], []
+    added_by_file = []   # 옮긴 상수를 찾을 때 쓴다. 새로 생긴 파일의 줄도 넣는다
     whole = False   # 새 파일이나 지운 파일. 고친 것이 아니라 통째로 생기거나 없어진 것이라 보지 않는다
     top = None
 
     def flush():
         nonlocal top
+        if path and path != "/dev/null" and added:
+            text = "\n".join(added)
+            added_by_file.append((path, (flat(path, text) if whole and needs_flat(path) else text).splitlines()))
         if not path or whole:
             return
         if needs_flat(path):
@@ -488,7 +518,9 @@ def from_commit(cmd, cwd):
                 old = git("show", "HEAD:" + path)
                 with open(os.path.join(top, path), encoding="utf-8", errors="replace") as f:
                     new = f.read()
-                out.extend(findings(*split_diff(flat(path, old), flat(path, new)), path))
+                gone, came = split_diff(flat(path, old), flat(path, new))
+                added_by_file.append((path, came))
+                out.extend(findings(gone, came, path))
                 return
             except (OSError, subprocess.SubprocessError):
                 pass
@@ -510,7 +542,7 @@ def from_commit(cmd, cwd):
         elif ln.startswith("+"):
             added.append(ln[1:])
     flush()
-    return out
+    return [f for f in out if not moved(f, added_by_file)]
 
 
 def main():
@@ -748,7 +780,8 @@ def judge_many(changes, msgs):
     procs = []
     for i, change in enumerate(changes[:JUDGE_MAX]):
         try:
-            p = subprocess.Popen(["claude", "-p", "--model", JUDGE_MODEL, "--settings", '{"disableAllHooks": true}',
+            # 기록을 남기면 작업 중인 repo 의 세션 목록에 쌓여 session-guard.sh 가 다른 세션이 있다고 본다
+            p = subprocess.Popen(["claude", "-p", "--no-session-persistence", "--model", JUDGE_MODEL, "--settings", '{"disableAllHooks": true}',
                                   "--disallowedTools", "Bash Edit Write Read Glob Grep WebFetch WebSearch Task"],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  text=True, env=env, start_new_session=True)
@@ -807,7 +840,9 @@ def requested(found, path):
 
 
 def explained_before(path, mark):
-    """이번 사용자 메시지 뒤에 같은 변경을 되돌린 기록(mark)이 있으면 True, 없으면 False, 기록을 못 읽으면 None."""
+    """같은 변경을 되돌린 기록(mark)이 이번 사용자 메시지 뒤에 있으면 True, 없으면 False, 기록을 못 읽으면 None.
+    사용자 메시지를 넘어가도 되돌린 뒤 Claude 가 글을 쓰고 사용자가 답한 것이면 True 다(최근 메시지 3개까지).
+    True 여도 통과가 아니라 확인 창이라, 사용자의 답이 승인이 아니었더라도 정하는 것은 사용자다."""
     if not path:
         return None
     try:
@@ -817,17 +852,22 @@ def explained_before(path, mark):
             lines = f.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return None
+    passed, said = 0, True   # said: 지금 보는 자리와 그 뒤 첫 사용자 메시지 사이에 Claude 가 쓴 글이 있나
     for ln in reversed(lines):
         if mark in ln:
-            return True
+            return said
         try:
             e = json.loads(ln)
         except ValueError:
             continue
-        if e.get("type") == "user" and not e.get("isMeta") and human(e):
-            c = (e.get("message") or {}).get("content")
+        c = (e.get("message") or {}).get("content")
+        if e.get("type") == "assistant" and isinstance(c, list):
+            said = said or any(isinstance(x, dict) and x.get("type") == "text" and (x.get("text") or "").strip() for x in c)
+        elif e.get("type") == "user" and not e.get("isMeta") and human(e):
             if isinstance(c, str) or (isinstance(c, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c)):
-                return False   # 사람이 보낸 메시지까지 거슬러 올라왔는데 없음: 이번 차례에서 처음이다
+                passed, said = passed + 1, False
+                if passed > 3:
+                    return False
     return False
 
 if __name__ == "__main__":
