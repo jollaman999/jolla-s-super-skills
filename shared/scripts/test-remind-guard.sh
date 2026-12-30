@@ -17,6 +17,7 @@ done
 
 TMPD=$(mktemp -d)
 export CLAUDE_CONFIG_DIR="${TMPD:?}"
+export JOLLA_TERM_COLS=0     # 시험을 띄운 터미널의 폭이 출력에 섞이지 않게 한다. 폭 시험에서만 준다
 PASS=0; FAIL=0
 mk() { # <session_id> <프롬프트>
   "$PY" -c 'import json,sys; print(json.dumps({"hook_event_name":"UserPromptSubmit","session_id":sys.argv[1],"prompt":sys.argv[2]},ensure_ascii=False))' "$1" "$2"
@@ -108,6 +109,18 @@ usage 95 30 1000
 expect not "오래된 한도 파일은 안 믿음"           "사용 한도"              "$(mk s6 '로그 봐줘')"
 rm -f "$TMPD/.jolla-skills.usage.json"
 expect not "한도 파일이 없으면 안 알림"           "사용 한도"              "$(mk s6 '로그 봐줘')"
+
+echo "== 터미널 폭"
+export JOLLA_TERM_COLS=58
+expect has "세션의 첫 메시지에 폭을 알림"          "터미널 폭 58칸"         "$(mk w1 '로그 봐줘')"
+expect not "바로 다음 메시지에는 안 알림"          "터미널 폭"              "$(mk w1 '로그 봐줘')"
+export JOLLA_TERM_COLS=120
+expect has "폭이 바뀌면 다시 알림"                "터미널 폭 120칸"        "$(mk w1 '로그 봐줘')"
+for i in 1 2 3; do expect not "바뀐 뒤 $i 번째는 안 알림" "터미널 폭"       "$(mk w1 '로그 봐줘')"; done
+expect has "네 메시지 뒤에 다시 알림"              "터미널 폭 120칸"        "$(mk w1 '로그 봐줘')"
+expect_count w1 0 "폭은 지시로 저장하지 않음"
+export JOLLA_TERM_COLS=0
+expect not "폭을 못 읽으면 안 알림"               "터미널 폭"              "$(mk w2 '로그 봐줘')"
 
 echo "== 깨지지 않음"
 expect not "빈 입력"                           "[remind-guard]"         ""

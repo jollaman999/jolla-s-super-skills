@@ -17,6 +17,8 @@
 # 2026-12-23 ~ 30 세션에서 이 훅이 응답을 76번 되돌렸고 그중 50번이 시각이 없다는 것이었는데, 팀원처럼 끝을 알 수 없는 일이라
 # "시각 모름 (근거: ...)" 만 길게 붙었다. 읽는 사람이 쓸 정보가 없다.
 #
+# 응답에 든 표가 지금 터미널 폭에서 오른쪽이 잘리면 그 표만 다시 내게 한다 (term_width.py). 폭을 못 읽으면 보지 않는다.
+#
 # 입력: 훅 JSON (stdin). last_assistant_message, stop_hook_active, background_tasks 를 쓴다.
 #   last_assistant_message 가 없는 판이면 transcript_path 의 마지막 assistant 글을 읽는다.
 # 출력: 걸렸을 때만 {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": ...}} 한 줄. 나머지는 아무것도 안 낸다.
@@ -25,6 +27,12 @@
 import json
 import re
 import sys
+
+sys.dont_write_bytecode = True      # 설치 폴더에 __pycache__ 를 남기지 않는다
+try:
+    import term_width
+except ImportError:
+    term_width = None
 
 TAIL_CHARS = 1500      # 결정을 묻는 말은 응답 끝에 둔다(reporting.md 2절). 본문 중간의 인용은 보지 않는다
 TRANSCRIPT_TAIL = 4 << 20
@@ -165,9 +173,22 @@ def main():
         text = last_text_from_transcript(data.get("transcript_path") or "")
     if not text.strip():
         return
-    note = wait_note(text, data.get("background_tasks"))
-    if note:
-        emit(note)
+    notes = [n for n in (table_note(text), wait_note(text, data.get("background_tasks"))) if n]
+    if notes:
+        emit(" ".join(notes))
+
+
+def table_note(text):
+    """지금 터미널 폭에서 오른쪽이 잘리는 표가 있으면 다시 내라는 말. 잘린 부분은 사용자가 볼 방법이 없다."""
+    cols = term_width.columns() if term_width else None
+    if not cols:
+        return ""
+    bad = term_width.cut_tables(text, cols)
+    if not bad:
+        return ""
+    need, word = max(bad)
+    return (f"터미널이 {cols}칸이라 표 {len(bad)}개의 오른쪽이 잘려 보입니다 (필요한 폭 {need}칸, 안 끊기는 낱말 `{word[:60]}`). "
+            "그 표만 목록으로 바꾸거나 긴 경로·해시를 표 밖으로 빼서 다시 내세요. 나머지는 다시 쓰지 마세요.")
 
 
 def wait_note(text, bg):

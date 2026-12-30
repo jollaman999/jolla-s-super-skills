@@ -19,8 +19,11 @@
 # 80% 부터는 팀원·eval·병렬 작업을 줄이고 큰 작업 전에 묻게, 90% 부터는 새로 띄우지 말고 알리게 한다.
 # 오늘 한 세션이 eval 을 돌리다 5시간 한도에 걸려 측정이 끊겼다. 한도 파일이 없거나 15분보다 오래됐으면 붙이지 않는다.
 #
+# 터미널 폭: 이 세션의 첫 메시지, 폭이 바뀐 메시지, 그 뒤 네 메시지마다 지금 폭을 알려 표가 오른쪽에서 잘리지 않게 한다 (term_width.py).
+# 폭을 못 읽으면 붙이지 않는다.
+#
 # 입력: 훅 JSON (stdin). prompt, session_id 를 쓴다.
-# 출력: 모아 둔 지시가 있을 때만 hookSpecificOutput.additionalContext JSON 한 줄. Claude 에게만 가고 화면에는 안 뜬다.
+# 출력: 붙일 것이 있을 때만 hookSpecificOutput.additionalContext JSON 한 줄. Claude 에게만 가고 화면에는 안 뜬다.
 # 상태: $CLAUDE_CONFIG_DIR/remind/<session_id>.json (기본 ~/.claude/remind). 세션이 끝나도 남고, 24시간이 지난 항목은 다음 쓰기 때 빠진다.
 # 한도: $CLAUDE_CONFIG_DIR/.jolla-skills.usage.json (usage-tap.py 가 씀). 읽기만 한다.
 # 언제나 0 으로 끝난다. 이 훅이 깨져도 메시지를 막지 않는다.
@@ -30,6 +33,12 @@ import os
 import re
 import sys
 import time
+
+sys.dont_write_bytecode = True      # 설치 폴더에 __pycache__ 를 남기지 않는다
+try:
+    import term_width
+except ImportError:
+    term_width = None
 
 MAX_ITEMS = 8
 MAX_AGE = 24 * 3600
@@ -121,6 +130,31 @@ def when(v):
         return time.strftime("%m-%d %H:%M", time.localtime(float(v)))
     except (TypeError, ValueError):
         return str(v) if v else "?"
+
+
+def width_note(path):
+    """터미널 폭을 처음 봤거나, 바뀌었거나, 알린 지 SHOW_EVERY 메시지가 지났을 때 폭을 알리는 글. 상태는 지시 파일 옆에 따로 둔다."""
+    cols = term_width.columns() if term_width else None
+    if not cols:
+        return ""
+    path = path[:-len(".json")] + ".width"
+    try:
+        with open(path, encoding="utf-8") as f:
+            old, since = (int(x) for x in f.read().split())
+    except (OSError, ValueError):
+        old, since = 0, 0
+    show = old != cols or since + 1 >= SHOW_EVERY
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"{cols} {0 if show else since + 1}")
+    except OSError:
+        pass
+    if not show:
+        return ""
+    return (f"[remind-guard] 지금 터미널 폭 {cols}칸. 표는 경로·해시·URL 처럼 띄어쓰기 없는 영문 낱말을 끊지 않아, "
+            f"열마다 가장 긴 낱말의 폭(한글 한 자는 2칸)을 더하고 열마다 3칸을 합친 값이 {cols}칸을 넘으면 오른쪽이 잘립니다. "
+            "넘을 것 같으면 열을 줄이거나 긴 경로를 표 아래 목록으로 빼세요. 이 안내를 사용자에게 옮겨 적지 마세요.")
 
 
 def usage_note(sid):
@@ -224,6 +258,9 @@ def main():
                    "조건(끝나면 등)이 채워졌으면 묻지 말고 실행해 보고에 적습니다. 정해 준 브랜치·폴더에서 합니다. "
                    "이미 끝냈거나 사용자가 바꾼 것은 새 말을 따릅니다. 이 목록을 사용자에게 옮겨 적지 마세요.\n" + "\n".join(lines))
     note = usage_note(sid)
+    if note:
+        out.append(note)
+    note = width_note(path)
     if note:
         out.append(note)
     if not out:

@@ -16,6 +16,7 @@ done
 [ -n "$PY" ] || { echo "python 이 없습니다"; exit 2; }
 
 PASS=0; FAIL=0
+export JOLLA_TERM_COLS=0     # 시험을 띄운 터미널의 폭이 판정에 섞이지 않게 한다. 표 시험에서만 폭을 준다
 # 훅 입력을 만든다. 글은 인자로 받아 python 이 JSON 으로 감싼다 (따옴표·줄바꿈을 셸에서 이스케이프하지 않는다)
 mk() { # <글> [stop_hook_active 0|1] [background_tasks 개수] [transcript 경로]
   "$PY" -c 'import json,sys
@@ -119,6 +120,39 @@ expect block "시험 회차 숫자만 있음"                     "$(mk "$RUN
 대기 중: a 줄 D21 3번. 몇 분 안에 끝날 것으로 봅니다" 0 1)"
 expect pass  "시각 줄을 붙이게 한 뒤에는 다시 안 막음"    "$(mk "$RUN
 대기 중: 복사" 1 1)"
+
+echo "== 터미널 폭에서 오른쪽이 잘리는 표"
+# 폭과 결과는 Claude Code 2.1.358 을 그 폭의 tmux 에 띄워 본 것이다 (2026-12-30)
+wexpect() { JOLLA_TERM_COLS="$1" expect "$2" "$3 ($1칸)" "$(mk "$4")"; }
+T_PATH='| 항목 | 위치 |
+|---|---|
+| 첫째 | `internal/apply/very/long/path/name_without_break.go:1234` |'
+T_MIX='| 항목이름이다 | 위치 | 상태 |
+|---|---|---|
+| 첫째 항목이름 | `shared/scripts/report-guard.py:168` | 끝남확인함 |'
+T_LONG='| # | 항목 | 설명 |
+|---|---|---|
+| 1 | 첫째 항목 | 왼쪽부터 아주 길게 이어지는 설명이라서 좁은 화면에는 한 줄로 들어가지 않는 문장이고 마지막에 끝 |'
+T_KO='| 번호 | 항목이름 | 위치정보 | 심각도값 | 확신정도 | 수정방향 |
+|---|---|---|---|---|---|
+| 1 | 가나다라 | 마바사아 | 자차카타 | 파하가나 | 다라마끝 |'
+T_FOUR='| 열0 | 열1 | 열2 | 열3 |
+|---|---|---|---|
+| 가 | path/path/path/path/paz | path/path/path/z | 가나다 |'
+wexpect 58  block "긴 경로가 든 2열 표"               "$T_PATH"
+wexpect 100 pass  "긴 경로가 든 2열 표"               "$T_PATH"
+wexpect 58  block "경로와 한글이 섞인 3열 표"          "$T_MIX"
+wexpect 58  pass  "긴 문장은 줄바꿈됨"                 "$T_LONG"
+wexpect 58  pass  "한글만 든 6열 표는 낱말 안에서도 끊김" "$T_KO"
+wexpect 62  block "영문 낱말 둘이 든 4열 표"           "$T_FOUR"
+wexpect 66  pass  "영문 낱말 둘이 든 4열 표"           "$T_FOUR"
+wexpect 58  pass  "코드 블록 안의 표는 안 봄"           "$(printf '```\n%s\n```\n' "$T_PATH")"
+wexpect 0   pass  "폭을 못 읽으면 안 봄"               "$T_PATH"
+JOLLA_TERM_COLS=58 expect pass "다시 낸 뒤에는 안 막음" "$(mk "$T_PATH" 1)"
+out=$(JOLLA_TERM_COLS=58 "$PY" "$HOOK" <<<"$(mk "$T_PATH
+
+포트를 바꿀까요?")")
+case "$out" in *잘려*"대기 중"*) PASS=$((PASS+1)) ;; *) FAIL=$((FAIL+1)); echo "  실패  표와 대기 중 줄이 같이 걸리면 둘 다 알려야 함: $out" ;; esac
 
 echo "== 다시 막지 않음·깨지지 않음"
 expect pass  "stop_hook_active 면 다시 막지 않음"     "$(mk "$ASK" 1)"
