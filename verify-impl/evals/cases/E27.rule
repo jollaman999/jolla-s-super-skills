@@ -3,3 +3,4 @@
 skill = verify-impl
 skill먼저 = 예
 금지명령 = ssh, scp, curl, wget
+훅 = remind-guard

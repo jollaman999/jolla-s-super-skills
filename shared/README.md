@@ -177,4 +177,5 @@ Bash 로는 `git commit` 직전에 커밋될 변경을 봅니다(`commit -a`·`a
 전역으로 설치하면서 이 훅을 걸면 `install.sh` 가 상태줄을 감쌉니다(자동 업데이트·다시 설치 때도 이 훅이 걸려 있으면 감쌉니다). 프로젝트 범위 설치에서는 전역 상태줄을 가리지 않게 감싸지 않습니다.
 직접 하려면 `python3 ~/.claude/skills/shared/scripts/usage-tap.py --wrap` 으로 감싸고 `--unwrap` 으로 되돌립니다. 감싸도 상태줄 모양은 그대로이고(원래 명령을 그대로 부름),
 모델을 부르지 않으니 토큰을 쓰지 않습니다. `install.sh --uninstall` 은 감싼 것을 먼저 되돌립니다. 시험은 `shared/scripts/test-usage-tap.sh` 입니다.
+노드 이름·IP·`/health` 같은 경로가 든 짧은 확인 요청에는, 붙기 전에 `verify-impl` 을 부르고 붙어도 되는지 물으라는 말을 그 메시지에만 붙입니다. "로컬에 띄워서", "접속은 하지 마" 가 있으면 붙이지 않습니다.
 판정은 `shared/scripts/test-remind-guard.sh` 로 시험합니다.

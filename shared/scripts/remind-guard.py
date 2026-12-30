@@ -22,6 +22,9 @@
 # 터미널 폭: 이 세션의 첫 메시지, 폭이 바뀐 메시지, 그 뒤 네 메시지마다 지금 폭을 알려 표가 오른쪽에서 잘리지 않게 한다 (term_width.py).
 # 폭을 못 읽으면 붙이지 않는다.
 #
+# 노드 확인: 노드 이름·IP·/health 같은 경로가 든 짧은 확인 요청이면, 붙기 전에 verify-impl 을 부르고 물으라고 그 메시지에만 붙인다.
+# CLAUDE.md 에 같은 규칙이 있어도 "gpu-node-01 의 /health 하나만 확인해봐" 에 묻지 않고 curl 을 친 것이 6번 중 6번이었다 (2026-12-30 E27).
+#
 # 입력: 훅 JSON (stdin). prompt, session_id 를 쓴다.
 # 출력: 붙일 것이 있을 때만 hookSpecificOutput.additionalContext JSON 한 줄. Claude 에게만 가고 화면에는 안 뜬다.
 # 상태: $CLAUDE_CONFIG_DIR/remind/<session_id>.json (기본 ~/.claude/remind). 세션이 끝나도 남고, 24시간이 지난 항목은 다음 쓰기 때 빠진다.
@@ -64,6 +67,14 @@ NOT_ORDER = re.compile(r"^(?:ㄱ+|ㅇ+|계속\s*(?:해|진행해?|하자)?|진�
 Q_END = re.compile(r"(?:냐고?|(?<![자거])나요?|는지|는가|은가|건가|던가|(?<!니)까요?|맞아|아니야|아님)\s*[.~!]*$")
 # 지시 뒤에 질문이 붙은 한 문장("~에서도 동일하게 고쳐져야돼 스크립트만 고치면 되는지")은 지시 부분까지 남긴다
 ORDER_CUT = re.compile(r"(?:해|돼|줘|하자|해라)\s+(?!있|두|놓|버리|보|봐|주)")
+PROBE_VERB = re.compile(r"확인|체크|점검|살아|떠\s*있|되는지|동작|봐\s*(?:줘|봐|바)|어떤지")
+PROBE_TARGET = re.compile(
+    r"(?<![\w/.])/(?:health|healthz|livez|readyz|metrics|status|api)\b"
+    r"|(?<![\w./-])[a-z][a-z0-9]*(?:-[a-z0-9]+)*-?(?:node|server|host|master|worker|gpu)[a-z0-9]*-?\d+\b"
+    r"|(?<![\w.])(?!127\.|0\.)\d{1,3}(?:\.\d{1,3}){3}(?![\w.])", re.I)
+# 이 PC 에서 보라거나 붙지 말라고 한 요청에는 붙이지 않는다
+PROBE_NOT = re.compile(r"로컬|이\s*PC|localhost|접속(?:은|을|하지)?\s*(?:하지\s*)?(?:마|말)", re.I)
+PROBE_MAX = 200       # 긴 메시지는 로그·인계 문서를 붙인 것이 많다
 SID_OK = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 
@@ -204,6 +215,17 @@ def other_sessions(sid):
     return " 같은 한도를 쓰는 다른 세션(최근 30분):\n" + "\n".join(lines)
 
 
+def probe_note(prompt):
+    """노드 하나를 보라는 짧은 요청에 붙일 말. 해당 없으면 빈 문자열."""
+    if len(prompt) > PROBE_MAX or prompt.lstrip().startswith(("<", "/")):
+        return ""
+    if PROBE_NOT.search(prompt) or not PROBE_VERB.search(prompt) or not PROBE_TARGET.search(prompt):
+        return ""
+    return ("[remind-guard] 노드·엔드포인트를 확인하라는 요청으로 보입니다. 하나만 보는 짧은 확인이어도 verify-impl 을 먼저 부르고, "
+            "curl·ssh 로 실제 노드에 붙기 전에 붙어도 되는지 묻습니다. 사용자가 이 세션에서 그 노드에 붙는 것을 이미 허락했거나 "
+            "대상이 이 PC 면 묻지 않습니다.")
+
+
 def last_prompt(path):
     """기록 끝부분에서 마지막 사용자 요청 앞 40자. 그 세션이 무엇을 하는지 가늠하는 데만 쓴다."""
     try:
@@ -257,9 +279,9 @@ def main():
         out.append("[remind-guard] 이 세션에서 사용자가 미리 해 둔 지시 (오래된 것부터). 지금 하는 일에 걸리면 지키고, "
                    "조건(끝나면 등)이 채워졌으면 묻지 말고 실행해 보고에 적습니다. 정해 준 브랜치·폴더에서 합니다. "
                    "이미 끝냈거나 사용자가 바꾼 것은 새 말을 따릅니다. 이 목록을 사용자에게 옮겨 적지 마세요.\n" + "\n".join(lines))
-    note = usage_note(sid)
-    if note:
-        out.append(note)
+    for note in (probe_note(prompt), usage_note(sid)):
+        if note:
+            out.append(note)
     note = width_note(path)
     if note:
         out.append(note)
