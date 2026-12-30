@@ -13,6 +13,10 @@
 # 2026-11-15 ~ 12-06 세션에서 상태를 되물은 43건을 읽어 보니 9건이 "진행 중입니다, 끝나면 이어서 합니다" 뒤의
 # "얼마나 걸릴꺼 같아?" 였다. 한 세션에서는 같은 질문이 다섯 번 나왔다. `대기 중:` 줄이 있어도 시각이 없으면 막는다.
 #
+# 진행률을 볼 수 없는 작업은 `대기 중:` 줄에 "끝나면 이어서" 라고 적으면 시각이 없어도 된다.
+# 2026-12-23 ~ 30 세션에서 이 훅이 응답을 76번 되돌렸고 그중 50번이 시각이 없다는 것이었는데, 팀원처럼 끝을 알 수 없는 일이라
+# "시각 모름 (근거: ...)" 만 길게 붙었다. 읽는 사람이 쓸 정보가 없다.
+#
 # 입력: 훅 JSON (stdin). last_assistant_message, stop_hook_active, background_tasks 를 쓴다.
 #   last_assistant_message 가 없는 판이면 transcript_path 의 마지막 assistant 글을 읽는다.
 # 출력: 걸렸을 때만 {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": ...}} 한 줄. 나머지는 아무것도 안 낸다.
@@ -95,6 +99,10 @@ ETA = re.compile(
 )
 
 
+# 진행률을 볼 수 없는 작업에 쓰는 말. 끝 줄에서만 본다. 본문의 "끝나면 이어서 ACL 복원" 은 계획이지 시각을 모른다는 말이 아니다
+THEN_GO = re.compile(r"끝나면\s*(?:알림을\s*받아\s*)?(?:바로\s*)?이어서")
+
+
 def last_text_from_transcript(path):
     try:
         with open(path, "rb") as f:
@@ -157,21 +165,30 @@ def main():
         text = last_text_from_transcript(data.get("transcript_path") or "")
     if not text.strip():
         return
+    note = wait_note(text, data.get("background_tasks"))
+    if note:
+        emit(note)
+
+
+def wait_note(text, bg):
+    """기다리며 끝나는 응답의 끝 줄에 빠진 것."""
     has_wait = bool(WAIT_LINE.match(last_line(text)))
     asks = real_ask(strip_code(text)[-TAIL_CHARS:])
-    bg = data.get("background_tasks")
     waiting_bg = isinstance(bg, list) and len(bg) > 0
     if not (asks or waiting_bg):
-        return
+        return ""
     if has_wait:
-        if waiting_bg and not ETA.search(text) and not waits_on_user(last_line(text)):
-            emit("끝날 시각이 없습니다. 앞 응답은 다시 쓰지 말고 `대기 중: <무엇이> <언제쯤 끝나는지> (근거: <진행률·지난번 걸린 시간>)` "
-                 "한 줄만 덧붙이세요. 모르면 왜 모르는지를, 이미 위에 있으면 아무것도 덧붙이지 마세요.")
-        return
+        line = last_line(text)
+        if waiting_bg and not ETA.search(text) and not THEN_GO.search(line) and not waits_on_user(line):
+            return ("언제 끝날지가 없습니다. 앞 응답은 다시 쓰지 말고, 진행률이나 지난번 걸린 시간으로 알 수 있으면 "
+                    "`대기 중: <무엇> (<언제쯤>)`, 알 수 없으면 `대기 중: <무엇>. 끝나면 이어서 합니다` 한 줄만 덧붙이세요. "
+                    "이미 위에 있으면 아무것도 덧붙이지 마세요.")
+        return ""
 
     what = "사용자 답" if asks else "백그라운드 작업"
-    emit(f"{what}을 기다리는데 끝 줄이 `대기 중:` 이 아닙니다. 앞 응답은 다시 쓰지 말고 `대기 중: <무엇을 기다리는지>` 한 줄만 덧붙이세요 "
-         "(사용자 답이면 선택지 번호와 내용, 작업이면 `약 20분 뒤` 처럼 언제쯤). 기다리는 것이 없으면 덧붙이지 마세요.")
+    return (f"{what}을 기다리는데 끝 줄이 `대기 중:` 이 아닙니다. 앞 응답은 다시 쓰지 말고 `대기 중: <무엇을 기다리는지>` 한 줄만 덧붙이세요 "
+            "(사용자 답이면 선택지 번호와 내용, 작업이면 `약 20분 뒤`, 언제 끝날지 알 수 없으면 `끝나면 이어서 합니다`). "
+            "기다리는 것이 없으면 덧붙이지 마세요.")
 
 
 if __name__ == "__main__":
