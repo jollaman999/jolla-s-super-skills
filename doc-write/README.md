@@ -62,7 +62,7 @@ SHA256SUMS 로 확인한 뒤 `doc-write/bin/` 에 둡니다. 못 받아도 설�
 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh            # 없으면 받는다
 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh --check    # 무엇을 쓰는지만 본다
 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh --force    # 새 릴리즈로 바꾼다
-WHY_HWP_VERSION=v0.7.0 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh   # 버전을 정해서
+WHY_HWP_VERSION=v0.8.0 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh   # 버전을 정해서
 ```
 
 | 상황 | 어떻게 |
@@ -82,7 +82,7 @@ WHY_HWP_VERSION=v0.7.0 bash ~/.claude/skills/doc-write/scripts/fetch-why-hwp.sh 
 | [`references/figures.md`](references/figures.md) | 그림 원칙, 스타일, 넣는 법, 검사 |
 | [`references/hwp.md`](references/hwp.md) | hwp/hwpx 작업 순서와 함정 |
 | [`references/office-com.md`](references/office-com.md) | Word COM 으로 docx 를 만들 때의 순서와 함정 |
-| [`references/review.md`](references/review.md) | 남의 문서 검토: 검토 기준과 지적 표 (파일을 만들지 않음) |
+| [`references/review.md`](references/review.md) | 남의 문서 검토: 검토 기준과 지적 표 (파일을 만들지 않음. 요청하면 메모를 단 사본) |
 | [`references/formats-submit.md`](references/formats-submit.md) | 정부과제 보고서·사업계획서·요구사항·제안서·SW 등록 명세서 |
 | [`references/formats-present.md`](references/formats-present.md) | 발표 pptx, 발표·리뷰용 md |
 | [`references/formats-repo.md`](references/formats-repo.md) | 외부 README, 설계 문서, 협업 기관 공유 문서, 개발자 문서, 시험 기록 |
