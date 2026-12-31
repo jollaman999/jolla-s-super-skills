@@ -36,7 +36,8 @@
 #   지울 곳이 전부 임시 폴더(/tmp, /var/tmp) 안이라고 풀리는 때만 되돌린다. 작업 폴더·결과물이거나 어디인지 모르면 그대로 둬서 사용자에게 묻게 한다.
 #   모양만 보고 되돌리던 판은 ~/project/results 를 지우는 명령도 안 묻는 모양으로 바꾸게 해, 떴어야 할 확인 창을 없앴다.
 #   임시 폴더 안이어도 다시 필요할 만한 것(오래 돌린 기록, 커밋 안 한 worktree, 다른 세션 것 ...)이면 모양과 상관없이 지우지 않게 되돌린다.
-#   무엇을 그렇게 보는지는 temp_value.py 에 있다.
+#   무엇을 그렇게 보는지는 temp_value.py 에 있다. 파일만 봐서 모르는 표·문서·그림은 모델에게 묻는다(3~4초, 다른 검사를 다 지난 뒤).
+#   rm 말고 git worktree remove, find -delete, 파이썬 삭제, 돌리는 스크립트 파일 안의 지우기도 본다 (temp_delete.py).
 #   rm 이 (2) 의 스크립트 안에만 있으면 되돌리지 않는다. 파일로 옮기라고 하면 무엇을 지우는지가 검사에서 가려진다. 사용자가 보고 정한다.
 #
 # 입력: 훅 JSON (stdin). tool_name, tool_input.command 를 쓴다.
@@ -240,6 +241,7 @@ def verify_then_commit(command):
 
 
 RM = re.compile(CMDPOS + r"(?:command[ \t]+)?(rm|rmdir)[ \t]+")
+ANY_CMD = re.compile(CMDPOS + r"(?:command[ \t]+)?([\w./~$\"{][^\s;&|()=]*)(?=[\s;&|)]|$)")
 SHELL_C = re.compile(r"\b(?:bash|sh|zsh|dash|ksh)[ \t]+(?:-\S+[ \t]+)*-[A-Za-z]*c[ \t]*$")
 VAR_VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))/+\$(?:\{(\w+)[^}]*\}|(\w+))")
 FUNC = re.compile(r"(?:^|[\s;&|(){}])(?:[\w-]+[ \t]*\(\)|function[ \t]+[\w-]+(?:[ \t]*\(\))?)\s*\{")
@@ -255,35 +257,48 @@ def inside(spans, pos):
     return any(s < pos < e for s, e in spans)
 
 
-def rm_words(text, spans):
-    """따옴표 밖에 있는 rm·rmdir 마다 (위치, 그 인자 낱말들). 낱말의 따옴표는 남긴다."""
-    for m in RM.finditer(text):
-        if inside(spans, m.start(1)):
+def words_from(text, i):
+    """i 부터 그 명령이 끝날 때까지의 낱말들. 낱말의 따옴표는 남긴다."""
+    words, cur, q = [], "", None
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and q != "'":
+            cur += "" if text[i:i + 2] == "\\\n" else text[i:i + 2]
+            i += 2
             continue
-        words, cur, q, i = [], "", None, m.end()
-        while i < len(text):
-            c = text[i]
-            if c == "\\" and q != "'":
-                cur += text[i:i + 2]
-                i += 2
-                continue
-            if q:
-                q = None if c == q else q
-            elif c in "'\"":
-                q = c
-            elif c in "\n;&|)" or c in " \t":
-                if cur:
-                    words.append(cur)
-                cur = ""
-                if c not in " \t":
-                    break
-                i += 1
-                continue
-            cur += c
+        if q:
+            q = None if c == q else q
+        elif c in "'\"":
+            q = c
+        elif c in "\n;&|)" or c in " \t":
+            if cur:
+                words.append(cur)
+            cur = ""
+            if c not in " \t":
+                break
             i += 1
-        if cur:
-            words.append(cur)
-        yield m.start(1), words
+            continue
+        cur += c
+        i += 1
+    if cur:
+        words.append(cur)
+    return words
+
+
+def rm_words(text, spans):
+    """따옴표 밖에 있는 rm·rmdir 마다 (위치, 그 인자 낱말들)."""
+    for m in RM.finditer(text):
+        if not inside(spans, m.start(1)):
+            yield m.start(1), words_from(text, m.end())
+
+
+def command_words(text, spans):
+    """따옴표 밖의 명령마다 (위치, 명령 이름부터의 낱말들). 다른 도구로 지우는 것을 찾을 때 쓴다."""
+    for m in ANY_CMD.finditer(text):
+        if not inside(spans, m.start(1)):
+            words = words_from(text, m.start(1))
+            if words:
+                yield m.start(1), words
 
 
 def literal_var(name, text):
@@ -365,14 +380,19 @@ def loop_words(text):
     return out
 
 
-def rm_operands(text, spans, scripts, cwd):
-    """명령에 든 rm·rmdir 의 대상마다 (rm 인가, 낱말, 변수 값, 그때의 작업 폴더, 도는 목록)."""
-    outer_env = variables(text)
+def shell_units(text, spans, scripts, cwd, base=None):
+    """명령과 그 안의 sh -c 스크립트마다 (글, 따옴표 자리, 변수 값, 시작할 때의 작업 폴더)."""
+    outer_env = variables(text, base)
     units = [(text, spans, outer_env, cwd)]
     for start, double, body in scripts:
         units.append((body, quote_spans(body), variables(body, outer_env if double else None),
                       cwd_at(text, spans, start, cwd, outer_env)))
-    for unit, sp, env, base in units:
+    return units
+
+
+def rm_operands(text, spans, scripts, cwd, base=None):
+    """명령에 든 rm·rmdir 의 대상마다 (rm 인가, 낱말, 변수 값, 그때의 작업 폴더, 도는 목록)."""
+    for unit, sp, env, base in shell_units(text, spans, scripts, cwd, base):
         loops = loop_words(unit)
         for pos, words in rm_words(unit, sp):
             here = cwd_at(unit, sp, pos, base, env)
@@ -396,11 +416,11 @@ def only_temp(text, spans, scripts, cwd):
     return count >= len(RM.findall(text))
 
 
-def temp_paths(text, spans, scripts, cwd):
+def temp_paths(text, spans, scripts, cwd, base=None):
     """rm 이 임시 폴더에서 지울 경로들. 모르는 자리는 * 로 둔다."""
     out = []
     roots = tuple(r + "/" for r in TEMP_ROOTS)
-    for is_rm, w, env, here, loops in rm_operands(text, spans, scripts, cwd):
+    for is_rm, w, env, here, loops in rm_operands(text, spans, scripts, cwd, base):
         if not is_rm:
             continue  # rmdir 은 빈 폴더만 지운다
         envs = [env]
@@ -474,17 +494,41 @@ def asking_shape(text, spans, scripts):
     return None
 
 
-def kept_temp(cmd, d):
-    """임시 폴더에서 지우려는 것 중 다시 필요할 만한 것 [(경로, 이유)]. 못 가리면 []."""
+def review_temp(cmd, d):
+    """임시 폴더에서 지우려는 것을 본다. (남길 것 [(경로, 이유)], 모델에게 물어볼 것, 세션). 못 가리면 빈 것."""
     try:
-        paths = temp_paths(*split_scripts(cmd), d.get("cwd"))
-        if not paths:
-            return []
         sys.dont_write_bytecode = True
+        import temp_delete
+        text, spans, scripts = split_scripts(cmd)
+        # 원격·컨테이너 안에서 지우는 경로는 이 PC 의 것이 아니다
+        scripts = [s for s in scripts if not temp_delete.REMOTE.search(text[:s[0]])]
+        paths = [(p, "") for p in temp_paths(text, spans, scripts, d.get("cwd"))] if "rm" in cmd else []
+        try:
+            paths += temp_delete.paths(sys.modules[__name__], cmd, d.get("cwd"))
+        except Exception:
+            pass  # 다른 지우기를 못 풀어도 rm 은 본다
+        if not paths:
+            return [], [], None
         import temp_value
-        return temp_value.valuable(paths, d.get("transcript_path"), d.get("tool_use_id"))
+        return temp_value.review(paths, d.get("transcript_path"), d.get("tool_use_id"))
     except Exception:
-        return []
+        return [], [], None
+
+
+def deny(msg):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                             "permissionDecision": "deny",
+                                             "permissionDecisionReason": msg}}, ensure_ascii=False))
+
+
+def deny_kept(keep):
+    shown = ", ".join("`%s` (%s)" % k for k in keep[:5]) + (" 외 %d개" % (len(keep) - 5) if len(keep) > 5 else "")
+    deny("[until-guard] 실행하지 않았습니다. 이 명령이 지우는 것 중에 다시 필요할 만한 것이 들어 있습니다: %s. "
+         "이것은 남기고 나머지만 지우세요. 돌리려던 스크립트가 지우는 것이면 출력 위치를 새 폴더로 바꿔 돌립니다. "
+         "사용자에게 지울지 묻느라 멈추지 말고, 끝 보고에 남긴 경로와 이유를 한 줄로 적습니다"
+         "(팀원이면 결과에 적어 팀장에게 넘깁니다). 사용자가 지우라고 하면 그때 지웁니다. "
+         "옮기거나 비우거나 다른 명령으로 지워서 피하지 않습니다. 도는 프로세스가 쓰는 중이면 내가 띄운 것인지 보고, 내 것이면 끝낸 뒤 지웁니다."
+         % shown)
 
 
 def main():
@@ -506,21 +550,10 @@ def main():
                                                      "permissionDecision": "deny",
                                                      "permissionDecisionReason": msg}}, ensure_ascii=False))
             return
-    if "rm" in cmd:
-        keep = kept_temp(cmd, d)
-        if keep:
-            shown = ", ".join("`%s` (%s)" % k for k in keep[:5]) + (" 외 %d개" % (len(keep) - 5) if len(keep) > 5 else "")
-            msg = (
-                "[until-guard] 지우지 않았습니다. 다시 필요할 만한 것이 들어 있습니다: %s. "
-                "이것은 남기고 나머지만 지우세요. 사용자에게 지울지 묻느라 멈추지 말고, 끝 보고에 남긴 경로와 이유를 한 줄로 적습니다"
-                "(팀원이면 결과에 적어 팀장에게 넘깁니다). 사용자가 지우라고 하면 그때 지웁니다. "
-                "옮기거나 비우거나 다른 명령으로 지워서 피하지 않습니다. 도는 프로세스가 쓰는 중이면 내가 띄운 것인지 보고, 내 것이면 끝낸 뒤 지웁니다."
-                % shown
-            )
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                     "permissionDecision": "deny",
-                                                     "permissionDecisionReason": msg}}, ensure_ascii=False))
-            return
+    keep, unsure, session = review_temp(cmd, d)
+    if keep:
+        deny_kept(keep)
+        return
     hit = rm_prompt(cmd, d.get("cwd")) if "rm" in cmd or "${(" in cmd or "${${" in cmd else None
     if hit:
         msg = (
@@ -533,10 +566,14 @@ def main():
                                                  "permissionDecision": "deny",
                                                  "permissionDecisionReason": msg}}, ensure_ascii=False))
         return
-    if "until" not in cmd and "while" not in cmd:
-        return
-    loops = uncapped_loops(cmd)
+    loops = uncapped_loops(cmd) if "until" in cmd or "while" in cmd else []
     if not loops:
+        # 모델에게 묻는 것은 몇 초 걸려서 다른 검사를 다 지난 뒤에 한다
+        if unsure:
+            import temp_value
+            keep = temp_value.judge(unsure, session)
+            if keep:
+                deny_kept(keep)
         return
     head = re.sub(r"\s+", " ", loops[0])
     if len(head) > 100:

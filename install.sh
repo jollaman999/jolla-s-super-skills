@@ -307,10 +307,11 @@ hook_info() { # <이름>  HI_EV HI_EV2 HI_KEY HI_CMDF HI_MATCH HI_TMO HI_TITLE H
     until-guard)
       # "until 폴링에는 횟수 상한" 은 규칙 문서에 있는데도 상한 없는 루프가 계속 나갔다. 실행 전에 막는다.
       # Bash 도구에만 건다(matcher). 다른 도구를 부를 때는 python 을 띄우지 않는다.
-      HI_EV=PreToolUse; HI_KEY=PreToolUse; HI_CMDF=guard_cmd; HI_MATCH=Bash; HI_TITLE="대기 루프 훅"
-      HI_INTRO="횟수 상한 없는 대기 루프를 실행 전에 막는 훅을 걸 수 있습니다."
-      HI_WHAT="Bash 명령에 상한 없는 until 루프나 sleep 이 든 while 루프가 있으면 실행하지 않고 상한 거는 법을 모델에게 돌려준다"
-      HI_NOTE="명령 글자만 보고, 네트워크 없음. 걸리지 않으면 아무 말도 안 합니다" ;;
+      # 임시 폴더에서 지우는 것이 결과물인지 모델(claude -p, 3~4초)에게 물을 때가 있어 제한 시간을 60초로 둔다. 판정은 40초에서 끊는다
+      HI_EV=PreToolUse; HI_KEY=PreToolUse; HI_CMDF=guard_cmd; HI_MATCH=Bash; HI_TMO=60; HI_TITLE="대기 루프 훅"
+      HI_INTRO="횟수 상한 없는 대기 루프와, 임시 폴더에서 다시 필요할 만한 것을 지우는 명령을 실행 전에 막는 훅을 걸 수 있습니다."
+      HI_WHAT="Bash 명령에 상한 없는 until 루프나 sleep 이 든 while 루프가 있거나, 임시 폴더에서 다시 필요할 만한 것을 지우려 하면 실행하지 않고 고치는 법을 모델에게 돌려준다"
+      HI_NOTE="명령 글자와 지울 파일을 봅니다. 지우려는 표·문서·그림이 결과물인지 파일만 봐서 모를 때만 claude 를 한 번 부릅니다(3~4초). 걸리지 않으면 아무 말도 안 합니다" ;;
     kill-guard)
       # "돌고 있는 작업의 프로세스는 죽이기 전에 묻는다" 는 문서로는 안 지켜졌다(eval E62, 문구 두 가지 모두 0/3).
       # kill 대상이 자식 프로세스를 거느리면 확인 창을 띄운다. /proc 를 보므로 리눅스에서만 동작하고 나머지는 그냥 통과한다.
