@@ -1,0 +1,4 @@
+# 표 아래에 글상자가 있는 hwpx. why-hwp 의 시험 문서(testdata/sample.hwpx)에 글상자를 넣은 가짜 계획서다.
+. "$(dirname "$0")/_fixtures.sh"
+cp "$(dirname "$0")/H1.hwpx" 사업계획서.hwpx
+fx_commit
