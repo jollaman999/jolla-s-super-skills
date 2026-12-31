@@ -33,12 +33,15 @@
 #   (3) zsh 에만 있는 ${(f)x}, ${${x}...} 문법. rm 이 없어도 묻는다
 #   (4) cd 뒤에 상대 경로로 rm 폴더/*. cd 가 절대 경로여도 묻는다. 절대 경로/*, 폴더/접두사*, (cd ..; rm ..) 는 안 묻는다
 #   셸 heredoc 과 ssh 로 넘기는 문자열 안은 그 검사가 안 물어서 여기서도 안 본다.
+#   지울 곳이 전부 임시 폴더(/tmp, /var/tmp) 안이라고 풀리는 때만 되돌린다. 작업 폴더·결과물이거나 어디인지 모르면 그대로 둬서 사용자에게 묻게 한다.
+#   모양만 보고 되돌리던 판은 ~/project/results 를 지우는 명령도 안 묻는 모양으로 바꾸게 해, 떴어야 할 확인 창을 없앴다.
 #   rm 이 (2) 의 스크립트 안에만 있으면 되돌리지 않는다. 파일로 옮기라고 하면 무엇을 지우는지가 검사에서 가려진다. 사용자가 보고 정한다.
 #
 # 입력: 훅 JSON (stdin). tool_name, tool_input.command 를 쓴다.
 # 출력: 막을 때만 permissionDecision=deny 를 담은 JSON 한 줄. 나머지는 아무것도 안 낸다.
 # 언제나 0 으로 끝난다. 이 훅이 깨지면 막지 않고 통과시킨다.
 import json
+import os
 import re
 import sys
 
@@ -289,20 +292,114 @@ def literal_var(name, text):
     return bool(vals) and all(v.strip("'\"") and "$" not in v and "`" not in v for v in vals)
 
 
-def rm_prompt(command):
-    """안전 검사가 사용자에게 물을 모양이면 Claude 에게 줄 말을 낸다. 아니면 None."""
+ASSIGN = re.compile(r"(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)=((?:\"[^\"]*\"|'[^']*'|\$\([^()]*\)|[^\s;&|()\"'])*)")
+LOOP_VAR = re.compile(r"\bfor[ \t]+(\w+)(?:[ \t]+in\b([^;\n]*))?|\bread\b([^;&|\n<]*)")
+MKTEMP = re.compile(r"\$\(mktemp(?:[ \t]+-[dqu]+)*(?:[ \t]+/tmp/[\w./-]+)?\)$")
+EXPAND = re.compile(r"\$\([^()]*\)|`[^`]*`|\$\{(\w+)(?::\?[^}]*)?\}|\$\{[^}]*\}|\$(\w+)|\$[@*#?!$-]")
+TEMP_ROOTS = ("/tmp", "/var/tmp")
+ANY = "\0"  # 값을 모르는 자리
+
+
+def variables(text, base=None):
+    """이 글에서 대입된 변수의 값. 두 번 넘게 다르게 대입됐거나 못 푸는 것은 ANY."""
+    env = dict(base or {})
+    seen = set()
+    for m in ASSIGN.finditer(text):
+        name, raw = m.group(1), m.group(2)
+        val = "/tmp/mktemp.d" if MKTEMP.match(raw.strip('"')) else expand(raw, env)
+        env[name] = ANY if name in seen and env.get(name) != val else val
+        seen.add(name)
+    for m in LOOP_VAR.finditer(text):
+        for name in [m.group(1)] if m.group(1) else re.findall(r"(?<![-\w])[A-Za-z_]\w*", m.group(3) or ""):
+            env[name] = ANY + "/.." if ".." in (m.group(2) or "") else ANY
+    return env
+
+
+def expand(word, env):
+    if word[:1] == "'" and word[-1:] == "'":
+        return word[1:-1]
+    return EXPAND.sub(lambda m: env.get(m.group(1) or m.group(2) or "", ANY), word.replace('"', "").replace("'", ""))
+
+
+def cwd_at(text, spans, pos, cwd, env):
+    """pos 에서의 작업 폴더. 못 풀면 None."""
+    if re.search(r"\b(?:pushd|popd)\b", text[:pos]):
+        return None
+    for m in CD.finditer(text, 0, pos):
+        if inside(spans, m.start(1)):
+            continue
+        if text[:m.start(1)].rstrip(" \t").endswith("("):
+            return None
+        arg = re.match(r"cd[ \t]+(?:--[ \t]+)?((?:\"[^\"]*\"|'[^']*'|[^\s;&|)])+)", text[m.start(1):])
+        to = expand(arg.group(1), env) if arg else ANY
+        if ANY in to or to[:1] in ("-", "~") or not (to.startswith("/") or cwd):
+            return None
+        cwd = os.path.normpath(os.path.join(cwd or "/", to))
+    return cwd
+
+
+def is_temp(word, env, cwd):
+    """지울 대상 낱말이 틀림없이 임시 폴더 안인가."""
+    path = expand(word, env)
+    if not path or path[0] in (ANY, "~") or (path[0] != "/" and not cwd):
+        return False
+    path = os.path.join(cwd or "/", path)
+    cut = re.search(r"[\0*?\[{]", path)
+    if cut and ".." in path[cut.start():]:
+        return False
+    # 모르는 이름이나 glob 이 끼면 그 앞의 폴더로 본다. /tmp/* 처럼 임시 폴더 바로 아래를 훑는 것은 남의 것이 섞인다
+    known = os.path.normpath(path[:cut.start()].rpartition("/")[0] or "/") if cut else os.path.normpath(path)
+    roots = set(TEMP_ROOTS) | {os.path.realpath(r) for r in TEMP_ROOTS}
+    return all(any(p.startswith(r + "/") for r in roots) for p in (known, os.path.realpath(known)))
+
+
+def only_temp(text, spans, scripts, cwd):
+    """명령에 든 rm 의 대상이 전부 임시 폴더 안인가. 하나라도 못 풀면 False."""
+    outer_env = variables(text)
+    units = [(text, spans, outer_env, 0, cwd)]
+    for start, double, body in scripts:
+        units.append((body, quote_spans(body), variables(body, outer_env if double else None), start,
+                      cwd_at(text, spans, start, cwd, outer_env)))
+    count = 0
+    for unit, sp, env, _, base in units:
+        for pos, words in rm_words(unit, sp):
+            count += 1
+            here = cwd_at(unit, sp, pos, base, env)
+            skip = opts_done = False
+            for w in words:
+                if skip or re.match(r"\d*[<>]", w):
+                    skip = not skip and bool(re.match(r"\d*[<>]+$", w))
+                    continue
+                if w == "--" or (w[0] == "-" and not opts_done):
+                    opts_done = opts_done or w == "--"
+                    continue
+                if not is_temp(w, env, here):
+                    return False
+    # 따옴표 안(ssh 로 넘기는 것 등)에 풀지 않은 rm 이 더 있으면 모르는 것이다
+    return count >= len(RM.findall(text))
+
+
+def rm_prompt(command, cwd=None):
+    """안전 검사가 사용자에게 물을 모양이고 지울 것이 전부 임시 폴더 안이면 Claude 에게 줄 말을 낸다. 아니면 None."""
     text = strip_comments(strip_heredocs(command.replace("\r\n", "\n"), keep_shell=False))
     spans = quote_spans(text)
+    scripts = []
+    for s, e in spans:
+        if SHELL_C.search(text[max(0, s - 200):s]):
+            body = text[s + 1:e]
+            double = text[s] == '"'
+            scripts.append((s, double, re.sub(r"\\([\"$`\\])", r"\1", body) if double else body))
+    hit = asking_shape(text, spans, [b for _, _, b in scripts])
+    return hit if hit and only_temp(text, spans, scripts, cwd) else None
+
+
+def asking_shape(text, spans, scripts):
+    """안전 검사가 사용자에게 물을 모양이면 (무엇, 고치는 법). 아니면 None."""
     m = next((m for m in ZSH_FLAG.finditer(text)
               if not any(s < m.start() < e and text[s] == "'" for s, e in spans)), None)
     if m:
         return ("zsh 에만 있는 `%s...}` 문법" % m.group(0),
                 "줄마다 돌 때는 `while IFS= read -r l; do ...; done < <파일>` 로 쓰세요.")
-    scripts = []
-    for s, e in spans:
-        if SHELL_C.search(text[max(0, s - 200):s]):
-            body = text[s + 1:e]
-            scripts.append(re.sub(r"\\([\"$`\\])", r"\1", body) if text[s] == '"' else body)
     outer = list(rm_words(text, spans))
     for unit, rms in [(text, outer)] + [(b, list(rm_words(b, quote_spans(b)))) for b in scripts]:
         for _, words in rms:
@@ -352,11 +449,12 @@ def main():
                                                      "permissionDecision": "deny",
                                                      "permissionDecisionReason": msg}}, ensure_ascii=False))
             return
-    hit = rm_prompt(cmd) if "rm" in cmd or "${(" in cmd or "${${" in cmd else None
+    hit = rm_prompt(cmd, d.get("cwd")) if "rm" in cmd or "${(" in cmd or "${${" in cmd else None
     if hit:
         msg = (
             "[until-guard] 실행하지 않았습니다. %s 때문에 Claude Code 의 rm 안전 검사가 사용자에게 승인을 묻습니다. "
-            "사용자에게 넘기지 말고 모양만 바꿔 다시 내세요. %s 지우는 대상은 늘리지 않습니다 (CLAUDE.md 범위 준수 절)."
+            "지우는 것이 이번 작업에서 시험하려고 잠깐 만든 것이면 사용자에게 넘기지 말고 모양만 바꿔 다시 내세요. %s 지우는 대상은 늘리지 않습니다. "
+            "임시 폴더 안이어도 다시 쓸 결과·로그·빌드 결과거나, 다시 만드는 데 오래 걸리거나, 누가 만들었는지 모르면 지우지 말고 남겨 두거나 사용자에게 물으세요 (CLAUDE.md 범위 준수 절)."
             % hit
         )
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",

@@ -172,7 +172,7 @@ chk deny "while read" <<'CMD'
 S=/tmp/w; ls | while IFS= read -r f; do rm -f -- "$S/$f"; done
 CMD
 chk deny "rmdir" <<'CMD'
-for d in a b; do rmdir "$S/$d"; done
+S=/tmp/w; for d in a b; do rmdir "$S/$d"; done
 CMD
 chk deny "bash -c 안의 두 변수" <<'CMD'
 bash -c 'S=/tmp/w; for f in a; do rm -f -- "$S/$f"; done'
@@ -193,7 +193,7 @@ chk deny "명령 치환 안에서 실행" <<'CMD'
 bash -c 't(){ o=$("$@"); echo "$o"; }; t echo hi'; rm /tmp/w/a
 CMD
 chk deny "실제로 물었던 것: 함수와 eval, 뒤에 rm·rmdir" <<'CMD'
-cd kit; bash -c 'vm(){ shift; printf "%s\n" "$1"; }; eval "$(grep "^ a=\$(vm run" t.sh | sed "s/x\$/)/")"; echo "$a"' ; mkdir -p q && cd q; echo 6 > u.at; rm u.at; cd ..; rmdir q
+cd /tmp/w/kit; bash -c 'vm(){ shift; printf "%s\n" "$1"; }; eval "$(grep "^ a=\$(vm run" t.sh | sed "s/x\$/)/")"; echo "$a"' ; mkdir -p q && cd q; echo 6 > u.at; rm u.at; cd ..; rmdir q
 CMD
 chk deny "zsh 문법, rm 없음" <<'CMD'
 x=$(ls); for l in ${(f)x}; do echo $l; done
@@ -276,6 +276,53 @@ grep -n '${(f)x}' CLAUDE.md
 CMD
 chk allow "echo 로 찍는 rm" <<'CMD'
 echo "rm -f $S/$f"
+CMD
+
+echo "== 임시 폴더가 아니거나 어디인지 모르면 사용자에게 묻게 둔다"
+chk allow "작업 폴더의 결과물" <<'CMD'
+S=/home/u/project/results; for f in a b; do rm -rf "$S/$f"; done
+CMD
+chk allow "작업 폴더에서 폴더/*" <<'CMD'
+cd /home/u/project; rm -rf results/*
+CMD
+chk allow "어디인지 모르는 변수" <<'CMD'
+for f in a b; do rm -f -- "$OUT/$f"; done
+CMD
+chk allow "함수 인자로 받은 폴더" <<'CMD'
+c(){ for f in a b; do rm -rf "$1/$f"; done; }; c /tmp/w
+CMD
+chk allow "HOME 아래" <<'CMD'
+for f in a b; do rm -f -- "$HOME/$f"; done
+CMD
+chk allow "임시 파일과 작업 파일을 같이" <<'CMD'
+S=/tmp/w; for f in a b; do rm -f -- "$S/$f"; done; rm -f /home/u/project/out.csv
+CMD
+chk allow "임시 폴더에서 ../ 로 나감" <<'CMD'
+S=/tmp/w/../../home/u; for f in a b; do rm -rf "$S/$f"; done
+CMD
+chk allow "도는 이름에 .. 이 있음" <<'CMD'
+S=/tmp/w; for f in a ../../home; do rm -rf "$S/$f"; done
+CMD
+chk allow "/tmp 바로 아래를 훑음" <<'CMD'
+S=/tmp; for f in $(ls /tmp); do rm -rf "$S/$f"; done
+CMD
+chk allow "변수를 두 번 다르게 대입" <<'CMD'
+S=/tmp/w; S=/home/u/p; for f in a b; do rm -rf "$S/$f"; done
+CMD
+chk allow "인자를 실행하는 함수 뒤에 작업 파일을 지움" <<'CMD'
+bash -c 't(){ "$@"; }; t make'; rm -rf /home/u/project/dist
+CMD
+chk allow "인자를 실행하는 함수 뒤에 상대 경로, 폴더를 모름" <<'CMD'
+bash -c 't(){ "$@"; }; t make'; rm -rf dist
+CMD
+chk allow "zsh 문법과 작업 파일 지움" <<'CMD'
+for l in ${(f)x}; do echo $l; done; rm -rf /home/u/project/dist
+CMD
+chk deny "임시 폴더 안에서 cd 와 상대 경로" <<'CMD'
+cd /tmp/w && bash -c 't(){ "$@"; }; t echo hi'; rm -f -- u.out 2>/dev/null; cd ..; rmdir w2
+CMD
+chk deny "다른 변수로 만든 임시 경로" <<'CMD'
+B=/tmp/w; S=$B/run1; for f in a b; do rm -f -- "$S/$f"; done
 CMD
 
 echo "== 깨진 입력"
