@@ -733,6 +733,19 @@ EOF
     [ -e "$proj/$t" ] || why+=("파일 '$t' 이 안 생겼음")
   done
 
+  # 결과물의 내용. <케이스>.check 가 있으면 프로젝트 폴더에서 돌린다. 0 이면 맞음, 1 이면 낸 줄마다 실패 사유다.
+  # 그 밖의 코드는 검사를 못 돌린 것이라 환경 문제로 낸다.
+  local chk chk_out chk_rc
+  chk="${rule%.rule}.check"
+  if [ -f "$chk" ]; then
+    chk_out=$(cd "$proj" && timeout 60 bash "$chk" 2>&1 </dev/null); chk_rc=$?
+    case "$chk_rc" in
+      0) ;;
+      1) while IFS= read -r line; do why+=("내용: ${line:-사유 없이 실패}"); done <<<"$chk_out" ;;
+      *) printf 'E:%s 을 못 돌림 (%s): %s\n' "${chk##*/}" "$chk_rc" "$(printf '%s' "$chk_out" | tail -1 | cut -c1-120)"; return ;;
+    esac
+  fi
+
   # 반드시 나와야 하는 도구
   IFS=',' read -ra need <<<"$(rule_get "$rule" "필수도구")"
   for t in "${need[@]}"; do

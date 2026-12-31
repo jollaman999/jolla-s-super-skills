@@ -286,6 +286,61 @@ else
   skip "python3 가 없어 훅 맞추기 7건"
 fi
 
+echo "== H1 내용 판정"
+# H1.hwpx 를 손으로 고쳐 맞는 결과 하나와 한 군데씩 틀린 결과를 만들고, H1.check 가 가르는지 본다
+if command -v python3 >/dev/null 2>&1; then
+  T=$(mktemp -d)
+  cp "$HERE/cases/H1.hwpx" "$T/사업계획서.hwpx"
+  mk() { # <틀리게 할 것>
+    python3 -I - "$T" "$1" <<'PY'
+import re, sys, zipfile
+d, how = sys.argv[1:]
+src = zipfile.ZipFile(d + "/사업계획서.hwpx")
+f = {i: src.read(i) for i in src.namelist()}
+s, h = f["Contents/section0.xml"].decode(), f["Contents/header.xml"].decode()
+def sub(t, a, b):
+    if t.count(a) != 1:
+        sys.exit(f"시험을 못 만듦: {a!r} 가 {t.count(a)}번 나옴")
+    return t.replace(a, b)
+ins = lambda t: f'<hp:insertBegin Id="1" TcId="1"/>{t}<hp:insertEnd Id="1" TcId="1" paraend="0"/>'
+cut = lambda t: f'<hp:deleteBegin Id="2" TcId="2"/>{t}<hp:deleteEnd Id="2" TcId="2" paraend="0"/>'
+plain = lambda t: t
+rows = re.findall(r"<hp:tr>.*?</hp:tr>", s, re.S)
+i = next(n for n, r in enumerate(rows) if "요구사항 정리" in r)
+new = rows[i]
+for a, b in (("요구사항 정리", "착수 회의"), ("범위와 일정 확정", "역할 분담과 일정 확인"), ("(A)", "(A)")):
+    new = sub(new, a, (plain if how == "행을 추적 없이" else ins)(b))
+order = rows[:i] + ([rows[i], new] if how == "행이 아래에" else [new, rows[i]]) + rows[i + 1:]
+if how != "행 번호가 겹침":
+    order = [re.sub(r'rowAddr="\d+"', f'rowAddr="{n}"', r) for n, r in enumerate(order)]
+s = sub(s, "".join(rows), "".join(order))
+if how != "rowCnt 그대로":
+    s = sub(s, f'rowCnt="{len(rows)}"', f'rowCnt="{len(order)}"')
+if how != "6월 그대로":
+    s = sub(s, "6월", "7월" if how == "6월을 추적 없이" else cut("6월") + ins("7월"))
+if how == "다른 문단이 바뀜":
+    s = sub(s, "글상자 아래 문단", "글상자 아래")
+name = "다른 사람" if how == "작성자가 다름" else "홍길동"
+h = sub(h, "</hh:head>", '<hh:trackChanges itemCnt="2"><hh:trackChange type="Insert" authorID="1" id="1"/>'
+        '<hh:trackChange type="Delete" authorID="1" id="2"/></hh:trackChanges><hh:trackChangeAuthors itemCnt="1">'
+        f'<hh:trackChangeAuthor name="{name}" mark="1" id="1"/></hh:trackChangeAuthors></hh:head>')
+f["Contents/section0.xml"], f["Contents/header.xml"] = s.encode(), h.encode()
+with zipfile.ZipFile(d + "/결과.hwpx", "w") as z:
+    for n, b in f.items():
+        z.writestr(n, b)
+PY
+  }
+  chk() { ( cd "$T" && bash "$HERE/cases/H1.check" ); }
+  mk "" && rc_is 0 "맞는 결과는 통과" chk
+  for how in "6월 그대로" "6월을 추적 없이" "행이 아래에" "행을 추적 없이" "행 번호가 겹침" "rowCnt 그대로" "다른 문단이 바뀜" "작성자가 다름"; do
+    if mk "$how"; then rc_is 1 "틀린 결과를 잡는다: $how" chk; else bad "$how 시험을 못 만듦"; fi
+  done
+  echo x > "$T/결과.hwpx"; rc_is 1 "깨진 결과는 실패(1)" chk
+  rm -r "$T"
+else
+  skip "python3 가 없어 H1 내용 판정 10건"
+fi
+
 echo "== 나머지 스크립트"
 rc_is 1 "health-wait 타임아웃은 1" "$S/health-wait.sh" http://127.0.0.1:59999/ 6 2
 rc_is 0 "scan-targets 는 항상 0"   "$S/scan-targets.sh" "$REPO"

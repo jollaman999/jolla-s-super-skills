@@ -1,0 +1,112 @@
+# 결과.hwpx 의 내용을 원본과 대조한다. 프로젝트 폴더에서 돈다.
+# why-hwp 로 보지 않고 XML 을 직접 읽는다. 고친 도구로 확인하면 그 도구가 틀렸을 때 같이 틀린다.
+# 글마다 두 가지로 읽는다: 변경을 모두 적용한 글(지운 글을 뺌)과 모두 거절한 글(넣은 글을 뺌).
+command -v python3 >/dev/null 2>&1 || { echo "python3 가 없어 결과.hwpx 를 못 읽음"; exit 2; }
+python3 -I - 사업계획서.hwpx 결과.hwpx <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+
+NEW = ["착수 회의", "역할 분담과 일정 확인", "(A)"]
+BEFORE = "요구사항 정리"
+bad = []
+
+
+def tag(e):
+    return e.tag.rsplit("}", 1)[-1]
+
+
+def load(path):
+    z = zipfile.ZipFile(path)
+    if z.testzip():
+        raise ValueError("깨진 항목 " + z.testzip())
+    return ET.fromstring(z.read("Contents/section0.xml")), ET.fromstring(z.read("Contents/header.xml"))
+
+
+def read(root, drop):
+    """문단 글을 문서 순서로, 표를 행마다 칸 글의 목록으로 낸다. drop 은 뺄 쪽(delete, insert)."""
+    paras, tables, off = [], [], [0]
+
+    def walk(e, para, cell, row, table):
+        t = tag(e)
+        if t == drop + "Begin":
+            off[0] += 1
+        elif t == drop + "End":
+            off[0] -= 1
+        elif t == "p":
+            para = []
+            paras.append(para)
+            if cell is not None:
+                cell.append(para)
+        elif t == "tbl":
+            table = []
+            tables.append((e, table))
+        elif t == "tr":
+            row = []
+            table.append(row)
+        elif t == "tc":
+            cell = []
+            row.append(cell)
+        intext = t == "t"
+        if intext and e.text and not off[0]:
+            para.append(e.text)
+        for c in e:
+            walk(c, para, cell, row, table)
+            if intext and c.tail and not off[0]:
+                para.append(c.tail)
+
+    walk(root, None, None, None, None)
+    join = lambda ps: "".join(ps)
+    return ([join(p) for p in paras],
+            [(e, [["\n".join(join(p) for p in c) for c in r] for r in rows]) for e, rows in tables])
+
+
+def differ(what, got, want):
+    if got == want:
+        return
+    n = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+    pick = lambda x: repr(x[n]) if n < len(x) else "없음"
+    bad.append(f"{what}: {n + 1}번째가 {pick(want)} 여야 하는데 {pick(got)}")
+
+
+try:
+    src, _ = load(sys.argv[1])
+except Exception as e:
+    print("원본을 못 읽음:", e)
+    sys.exit(2)
+try:
+    out, head = load(sys.argv[2])
+except Exception as e:
+    print("결과.hwpx 를 못 읽음:", e)
+    sys.exit(1)
+
+paras, tables = read(src, "delete")
+at = paras.index(BEFORE)
+rows = tables[0][1]
+r = next(i for i, x in enumerate(rows) if x[0] == BEFORE)
+
+got_p, got_t = read(out, "delete")
+want = [p.replace("6월", "7월") for p in paras]
+differ("적용한 글", got_p, want[:at] + NEW + want[at:])
+differ("적용한 표의 행", got_t[0][1] if got_t else [], rows[:r] + [NEW] + rows[r:])
+
+got_p, got_t = read(out, "insert")
+differ("거절한 글", got_p, paras[:at] + [""] * len(NEW) + paras[at:])
+
+if got_t:
+    tbl = got_t[0][0]
+    trs = [e for e in tbl if tag(e) == "tr"]
+    if tbl.get("rowCnt") != str(len(trs)):
+        bad.append(f"표의 rowCnt 가 {tbl.get('rowCnt')} 인데 행은 {len(trs)}개")
+    addr = [[a.get("rowAddr") for a in tr.iter() if tag(a) == "cellAddr"] for tr in trs]
+    if addr != [[str(i)] * len(x) for i, x in enumerate(addr)]:
+        bad.append(f"칸의 행 번호가 순서대로가 아님: {addr}")
+
+names = {a.get("id"): a.get("name") for a in head.iter() if tag(a) == "trackChangeAuthor"}
+who = {names.get(c.get("authorID")) for c in head.iter() if tag(c) == "trackChange"}
+if who != {"홍길동"}:
+    bad.append(f"변경 추적 작성자가 홍길동이 아님: {sorted(map(str, who))}")
+
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
