@@ -100,8 +100,10 @@ class Session:
         # 다른 세션의 경로도 기록에 나올 수 있다. 세션 id 가 든 것과 가장 많이 나온 것만 내 폴더로 본다
         sid = os.path.basename(self.main)[:-6]
         self.own = {s for s in count if sid and sid in s}
-        if count:
-            self.own.add(max(count, key=count.get))
+        # 세션 폴더는 스크래치패드(s/번호)와 작업 출력 폴더 둘이다. 따로 고르지 않으면 긴 세션에서 자기 스크래치패드를 남의 것으로 본다
+        pads = [s for s in count if re.search(r"/s/\d+$", s)]
+        if pads or (count and not self.own):
+            self.own.add(max(pads or count, key=count.get))
 
     def mentions(self, path):
         """이 경로나 그것을 품은 폴더가 기록에 나오나. 내가 만든 폴더 안에 프로그램이 만든 것은 이름이 안 나온다."""

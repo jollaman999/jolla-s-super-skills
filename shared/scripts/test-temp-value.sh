@@ -108,6 +108,12 @@ try:
     own = "/tmp/claude-1000/s/111/scratchpad"
     s = tv.Session(None); s.blob = b"x"; s.own = {"/tmp/claude-1000/s/111"}
     s.asked_to_delete = lambda *a: False
+    log = "/tmp/claude-1000/-home-me/12345678-1234-1234-1234-123456789012"
+    tr = os.path.join(W, os.path.basename(log) + ".jsonl")
+    with open(tr, "w") as f:
+        f.write(rec("assistant", (log + "/tasks/a ") * 5 + (own + " ") * 3 + "/tmp/claude-1000/s/222/scratchpad"))
+    chk("남김", "자기 폴더 둘(스크래치패드, 작업 출력)을 다 안다",
+        "다시 필요할 만한 것" if tv.Session(tr).own == {log, "/tmp/claude-1000/s/111"} else str(tv.Session(tr).own))
     real_exists, real_link = os.path.exists, os.path.islink
     os.path.exists = lambda p: True
     chk("남김", "다른 세션의 스크래치패드", "다시 필요할 만한 것" + (tv.keep_reason("/tmp/claude-1000/s/222/scratchpad/a", s, time.time() + 1) or "") , "다른 세션")
