@@ -21,6 +21,8 @@ import warnings
 ANY = "\0"
 HOLE = "__UG_ANY__"  # 파이썬 소스에는 \0 을 못 넣는다
 MAX = 200
+# --force 없는 git worktree remove. 커밋 안 한 변경이 있으면 git 이 거절하므로 그것은 안 본다. 같은 명령에서 먼저 커밋하는 일이 잦다
+GIT_GUARDS = "\0git"
 MAX_SCRIPT = 200000
 REMOTE = re.compile(r"\b(?:ssh|docker|podman|nerdctl|kubectl|incus|lxc|machinectl|wsl(?:\.exe)?)\b[^\n;|&]*$")
 PY = re.compile(r"(?:\S*/)?python[\d.]*$")
@@ -177,9 +179,10 @@ class Finder:
                 a = a[1:]
             a = a[1:]
         if a[:2] == ["worktree", "remove"]:
+            force = any(x == "--force" or re.match(r"-f+$", x) for x in a[2:])
             for x in a[2:]:
                 if x[:1] != "-":
-                    self.add(x, cwd, inner)
+                    self.add(x, cwd, inner or ("" if force else GIT_GUARDS))
         elif a[:1] == ["clean"] and cwd and os.path.isdir(cwd):
             if os.path.realpath(cwd).startswith(tuple(r + "/" for r in self.ug.TEMP_ROOTS)) and not any(ANY in x for x in a):
                 for ln in (run(["git", "-C", cwd, "-c", "core.quotePath=false", "clean", "-n"]

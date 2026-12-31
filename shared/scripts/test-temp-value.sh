@@ -183,6 +183,10 @@ try:
     rm = "rm -rf " + d
     chk("남김", "표가 있고 남기라고 답함", hook(rm, made, model="1 남김 사용자가 달라고 한 표"), "달라고 한 표")
     chk("남김" if "vm,won" in prompt() and "시험해 줘" in prompt() else "프롬프트에 내용이 없음", "묻는 글에 대화와 파일 앞부분이 있음", "다시 필요할 만한 것")
+    note = json.dumps({"type": "user", "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>끝</task-notification>"}})
+    hook(rm, made, note, rec("assistant", "정리합니다"), model="1 지움")
+    chk("남김" if "[마지막 사용자 메시지 뒤에 Claude 가 쓴 글]\ncost.csv 를 만들었습니다" in prompt() else "글이 끊김",
+        "백그라운드 알림 앞에 쓴 글도 보여 준다", "다시 필요할 만한 것")
     chk("지움", "표가 있고 지우라고 답함", hook(rm, made, model="1 지움"))
     chk("남김", "답이 비었음", hook(rm, made, model=""), "판정하지 못함")
     chk("남김", "엉뚱한 답", hook(rm, made, model="네 알겠습니다"), "판정하지 못함")
@@ -246,6 +250,8 @@ try:
     chk("지움", "변경 없는 worktree remove", hook("git -C %s worktree remove --force %s" % (src, wt2)))
     mk("work/wt2/new2.go", "package two\n")
     chk("남김", "worktree remove --force", hook("git -C %s worktree remove --force %s" % (src, wt2), model="1 남김"), "커밋 안 한")
+    chk("지움", "--force 없는 worktree remove 는 git 이 거절한다", hook("git -C %s commit -qam a && git -C %s worktree remove %s" % (wt2, src, wt2)))
+    chk("남김", "--force 가 없어도 세션 전에 생긴 것", hook("git -C %s worktree remove %s" % (src, wt2), start="2099-01-01T00:00:00Z"), "세션 전")
     chk("남김", "cd 뒤 상대 경로로 worktree remove", hook("cd %s && git worktree remove -f ../work/wt2" % src, model="1 남김"), "커밋 안 한")
     mk("work/wt2/old.dump")
     chk("남김", "git clean", hook("cd %s && git clean -fdq" % wt2), "old.dump")

@@ -184,9 +184,9 @@ class Session:
                     and any(n in c for n in names)), default=0)
 
     def story(self, name):
-        """이 이름이 나온 최근 명령·도구 호출의 앞뒤 글."""
+        """이 이름이 나온 도구 호출의 앞뒤 글. 처음 것(만든 자리)과 최근 둘."""
         out = []
-        for ln in reversed(self.lines):
+        for ln in self.lines:
             if b'"tool_use"' not in ln or name.encode() not in ln:
                 continue
             try:
@@ -198,12 +198,12 @@ class Session:
                 i = t.find(name)
                 if i >= 0:
                     out.append("%s: %s" % (x.get("name"), t[max(0, i - 350):i + 150]))
-            if len(out) >= 3:
-                break
-        return out[::-1]
+        return out[:1] + out[1:][-2:]
 
-    def recent_words(self, chars=2500):
+    def recent_words(self, chars=20000):
         """마지막 사용자 메시지 뒤에 Claude 가 쓴 글."""
+        if self.guard is None:
+            self.guard = load_default_guard()
         out = []
         for ln in reversed(self.lines):
             if b'"assistant"' not in ln and b'"user"' not in ln:
@@ -213,7 +213,7 @@ class Session:
             except ValueError:
                 continue
             c = (e.get("message") or {}).get("content")
-            if e.get("type") == "user" and not e.get("isMeta") and (isinstance(c, str) or not any(
+            if e.get("type") == "user" and not e.get("isMeta") and self.guard.human(e) and (isinstance(c, str) or not any(
                     x.get("type") == "tool_result" for x in c or [] if isinstance(x, dict))):
                 break
             if e.get("type") == "assistant" and isinstance(c, list):
@@ -402,6 +402,8 @@ def look(path, session, deadline, inner=""):
     """(남겨야 할 이유, 모델에게 물어볼 것). 지워도 되면 (None, []). inner 는 그것을 지우는 스크립트 파일의 이름."""
     if os.path.islink(path) or not os.path.exists(path):
         return None, []
+    guarded = inner == "\0git"  # temp_delete.GIT_GUARDS
+    inner = "" if guarded else inner
     if inner and session.last_said(inner):
         return None, []  # 사용자가 이름을 대고 돌리라고 한 스크립트
     real = os.path.realpath(path)
@@ -426,6 +428,8 @@ def look(path, session, deadline, inner=""):
         why = "사용자에게 알려 준 경로"
     if (why or ask) and session.blob and session.asked_to_delete(path, False):
         return None, []
+    if guarded:
+        ask = [a for a in ask if not os.path.isdir(a[0])]
     if ask and not session.blob:
         ask = [a for a in ask if a[1] != "표·문서·그림"]
     return why, [] if why or inner else ask
@@ -439,6 +443,7 @@ JUDGE_PROMPT = """Claude 가 작업하다 임시 폴더에서 아래 것들을 �
 - 시험에 넣으려고 만든 입력, 확인하려고 찍은 화면, 눈으로 보고 끝난 중간 산출물
 - 내용이 이미 커밋됐거나 다른 폴더로 옮겨졌거나, 필요한 수치가 답이나 다른 파일에 이미 적힌 것
 - 시험이 잡아내는지 보려고 코드를 일부러 망가뜨리거나 옛 코드로 되돌려 본 변경
+- repo 나 다른 폴더에서 그대로 떠 온 사본 (git archive, cp, clone)
 - 몇 초면 같은 명령으로 똑같이 다시 만들 수 있고 사용자가 달라고 한 것이 아닌 것
 남김:
 - 사용자가 만들어 달라고 했거나 받아 볼 결과물인데 다른 곳에 옮긴 흔적이 없는 것
@@ -469,6 +474,9 @@ def head(f, n=500):
 
 def describe(i, path, ask, session):
     out = ["%d. %s" % (i, path)]
+    if os.path.isdir(path):
+        # 파일 이름만으로는 사본인지 결과물인지 모른다. 폴더를 만든 명령을 같이 보여 준다
+        out += ["   폴더가 쓰인 곳: " + s for s in session.story(os.path.basename(path))]
     for f, why in ask[:8]:
         if os.path.isdir(f):
             diff = (git(f, "status", "--short") or "")[:600] + "\n" + (git(f, "diff", "HEAD") or "")[:2500]
