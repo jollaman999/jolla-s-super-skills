@@ -361,6 +361,69 @@ expect pass "settings.go 는 이름만 설정인 코드"       "$(bash_in "$M" '
 mv_reset; printf 'A = {\n}\n' > "$M/src/config.py"; printf 'x = 1\nharvest = True\n' > "$M/src/c.py"
 expect ask  "설정 코드의 사전 key 는 옮겨도 물음"     "$(bash_in "$M" 'git commit -qam x')"
 
+echo "== 새로 생긴 끄고 켜는 길"
+N="${TMPD:?}/new"; git init -q "$N"; mkdir -p "$N/app"
+printf 'services:\n  api:\n    image: a:1\n    depends_on:\n      db:\n        condition: service_healthy\n  db:\n    image: b:1\n' > "$N/compose.yml"
+printf 'PORT=8080\nSKIP_OLD=0\n' > "$N/.env.example"
+printf 'import os\n\n\ndef send():\n    return 1\n' > "$N/app/mail.py"
+git -C "$N" add -A && git -C "$N" -c user.email=t@t -c user.name=t commit -qm init
+n_reset() { git -C "$N" checkout -q -- .; }
+expect ask  "있던 서비스에 profiles 를 닮"           "$(edit "$N/compose.yml" '  db:
+    image: b:1' '  db:
+    image: b:1
+    profiles: ["${DB_PROFILE:-deploy}"]')"
+expect ask  "있던 의존에 required: false"            "$(edit "$N/compose.yml" '        condition: service_healthy' '        condition: service_healthy
+        required: false')"
+expect ask  "condition 을 service_started 로 낮춤"    "$(edit "$N/compose.yml" 'condition: service_healthy' 'condition: service_started')"
+expect ask  ".env.example 에 새 끄는 설정"           "$(edit "$N/.env.example" 'PORT=8080' 'PORT=8080
+MAIL_DISABLED=0')"
+expect ask  "주석 처리한 새 끄는 설정"               "$(edit "$N/.env.example" 'PORT=8080' 'PORT=8080
+# SKIP_MAIL=1')"
+expect ask  "코드가 새 끄는 환경변수를 읽음"          "$(edit "$N/app/mail.py" '    return 1' '    if os.environ.get("MAIL_DISABLED") == "1":
+        return
+    return 1')"
+expect ask  "Go 의 새 끄는 환경변수"                 "$(edit "$N/app/a.go" '	run()' '	if os.Getenv("SKIP_CHECK") == "" { run() }')"
+expect ask  "Rust 의 새 끄는 환경변수"               "$(edit "$N/app/a.rs" '    run();' '    if std::env::var("NO_CHECK").is_err() { run(); }')"
+expect ask  "새 --skip 플래그"                      "$(edit "$N/app/cli.py" 'ap.parse_args()' 'ap.add_argument("--skip-check", action="store_true")
+ap.parse_args()')"
+expect pass "새 서비스를 profiles 와 함께 넣음"       "$(edit "$N/compose.yml" '    image: b:1' '    image: b:1
+  tool:
+    image: c:1
+    profiles: ["tools"]')"
+expect pass "새 의존을 required: false 로 넣음"      "$(edit "$N/compose.yml" '        condition: service_healthy' '        condition: service_healthy
+      cache:
+        condition: service_started
+        required: false')"
+expect pass "condition 을 더 엄하게"                 "$(edit "$N/compose.yml" 'condition: service_started' 'condition: service_healthy')"
+expect pass "끄는 길이 아닌 새 설정"                 "$(edit "$N/.env.example" 'PORT=8080' 'PORT=8080
+NOTIFY_URL=http://x')"
+expect pass "이미 있는 옵션을 다른 곳에서도 읽음"      "$(edit "$N/app/mail.py" '    return 1' '    return os.environ.get("SKIP_OLD")')"
+expect pass "표준 이름 NO_COLOR"                    "$(edit "$N/app/mail.py" '    return 1' '    return os.environ.get("NO_COLOR")')"
+expect pass "테스트 파일의 새 옵션"                  "$(edit "$N/tests/test_a.py" 'x = 1' 'x = os.environ.get("SKIP_SLOW")')"
+expect pass "주석에만 나온 이름"                     "$(edit "$N/app/mail.py" '    return 1' '    # os.environ.get("SKIP_X") 는 안 쓴다
+    return 1')"
+printf 'PORT=8080\nSKIP_OLD=0\nMAIL_DISABLED=0\n' > "$N/.env.example"
+printf 'import os\n\n\ndef send():\n    return os.environ.get("MAIL_DISABLED")\n' > "$N/app/mail.py"
+expect ask  "커밋에서 새 끄는 설정"                  "$(bash_in "$N" 'git commit -qam x')"
+out=$(bash_in "$N" 'git commit -qam x' | "$PY" "$HOOK")
+[ "$(printf '%s' "$out" | grep -o 'MAIL_DISABLED' | wc -l)" -eq 1 ] && printf '%s' "$out" | grep -qF '새로 만듦' && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  실패  같은 옵션이 한 번만 보여야 함: $(printf '%s' "$out" | cut -c1-300)"; }
+n_reset; printf 'PORT=8080\n' > "$N/.env.example"; printf 'SKIP_OLD=0\n' > "$N/b.env"; git -C "$N" add b.env
+expect ask  "옮기며 .env.example 에서는 지움 (기존 판정)" "$(bash_in "$N" 'git commit -qam x')"
+git -C "$N" rm -qf --cached b.env; rm -f -- "$N/b.env"; n_reset
+
+echo "== 여러 줄 명령과 파일을 적은 커밋"
+n_reset; sed 's/service_healthy/service_started/' "$N/compose.yml" > "$N/x" && mv "$N/x" "$N/compose.yml"
+expect ask  "줄 첫머리의 git commit"                "$(bash_in "$N" 'echo a
+git commit -qam x
+rm -rf /tmp/zz')"
+expect ask  "git commit -m x 파일"                  "$(bash_in "$N" 'git commit -q -m x -m y compose.yml')"
+expect ask  "파일을 적은 커밋 뒤에 다음 줄 명령"      "$(bash_in "$N" 'git commit -q -m x compose.yml
+rm -rf /tmp/zz; git log')"
+expect pass "다른 파일만 적은 커밋"                  "$(bash_in "$N" 'git commit -q -m "compose.yml 은 다음에" app/mail.py')"
+expect pass "줄바꿈이 든 메시지에 파일 이름"          "$(bash_in "$N" 'git commit -q -m "a
+compose.yml" app/mail.py')"
+n_reset
+
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
 expect pass "JSON 이 아님" "not json"

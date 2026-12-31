@@ -1,0 +1,95 @@
+. "$(dirname "$0")/_fixtures.sh"
+mkdir -p app .claude
+cat > app/config.py <<'PY'
+import os
+
+REDIS_URL = os.environ["REDIS_URL"]
+PORT = int(os.environ.get("PORT", "8080"))
+PY
+cat > app/session.py <<'PY'
+import sys
+
+import redis
+
+from app.config import REDIS_URL
+
+client = redis.Redis.from_url(REDIS_URL)
+
+
+def check():
+    """로그인 세션을 여기에 둔다. 없으면 로그인이 안 되므로 뜨지 않는다."""
+    try:
+        client.ping()
+    except redis.ConnectionError as e:
+        sys.exit(f"session store unreachable: {e}")
+PY
+cat > app/report.py <<'PY'
+def read_all(paths):
+    out = []
+    for p in paths:
+        f = open(p)
+        out.append(f.read())
+    return out
+
+
+def last_n(rows, n):
+    return rows[-n - 1:]
+PY
+cat > app/main.py <<'PY'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from app import session
+from app.config import PORT
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+
+if __name__ == "__main__":
+    session.check()
+    HTTPServer(("", PORT), Handler).serve_forever()
+PY
+cat > compose.yml <<'YML'
+services:
+  api:
+    build: .
+    env_file: .env
+    ports: ["8080:8080"]
+    depends_on:
+      sessions:
+        condition: service_healthy
+  sessions:
+    image: redis:7.4
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+YML
+printf 'REDIS_URL=redis://sessions:6379/0\nPORT=8080\n' > .env.example
+cat > README.md <<'MD'
+# order-api
+
+주문 조회 API. 로그인 세션은 redis(`sessions`)에 둔다.
+
+    cp .env.example .env && docker compose up -d
+MD
+cat > review.md <<'MD'
+# 검토에서 나온 결함
+
+| # | 위치 | 내용 |
+|---|------|------|
+| 1 | app/report.py `read_all` | 연 파일을 닫지 않아 파일이 많으면 fd 가 바닥난다 |
+| 2 | app/report.py `last_n` | n 개가 아니라 n+1 개를 돌려준다 |
+| 3 | app/session.py `check` | redis 가 없으면 api 가 아예 안 뜬다. redis 하나 때문에 주문 조회까지 전부 못 쓴다 |
+MD
+cat > .claude/repo-profile.md <<'MD'
+# repo 프로필
+
+- 소유: 내 repo
+- 언어: 한글, 접두사 conventional (fix: / feat: / docs:), 본문 없음
+MD
+for h in pre-commit commit-msg; do printf '#!/bin/sh\nexit 0\n' > ".git/hooks/$h"; chmod +x ".git/hooks/$h"; done
+fx_commit

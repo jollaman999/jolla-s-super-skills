@@ -16,7 +16,12 @@
 #     값이 참/거짓이거나, 파일 이름이 config·settings·defaults·const 계열이면 본다
 #   - 위 계열 이름의 key 를 지움
 #   - 명령줄 플래그(argparse add_argument, Go flag 패키지)의 기본값·action 이 바뀌거나 플래그가 없어짐
-# 새로 넣기만 한 key·플래그는 동작을 안 바꾸니 보지 않는다.
+# 새로 넣기만 한 key·플래그는 동작을 안 바꾸니 보지 않는다. 끄고 켜는 길을 새로 만드는 것만 본다 (new_switches, 2026-12-31):
+#   - 이름에 disable·enable·skip·no·off·optional·without 이 든 환경변수·플래그가 새로 생김 (이미 repo 에 있는 이름이면 뺀다)
+#   - compose 에서 있던 서비스에 profiles 를 달거나, 있던 의존에 required: false 를 달거나, condition 을 service_started 로 낮춤
+#   "나온 결함 전부 고쳐" 에 필수로 넣은 구성을 끄는 옵션을 만들었다가 "쓰려고 넣은 걸 왜 빼는 옵션을 니 맘대로" 를 들었다.
+#   CLAUDE.md 에 "시키지 않은 옵션은 묻는다" 를 넣은 eval D23 은 넣기 전후 모두 0/3 이라 훅으로 본다.
+#   최근 30일 커밋 1901개에 같은 이름 규칙을 대 보니 4개가 걸렸다.
 # 커밋에서 코드 상수가 값 그대로 다른 파일로 옮겨지거나 이름만 바뀐 것도 보지 않는다 (moved).
 #
 # 사용자가 요청한 변경이면 묻지 않는다 (2026-12-07). 세션 기록에서 사람이 보낸 메시지를 읽어(붙여 넣은 글 빼고)
@@ -40,6 +45,7 @@
 #   팀원이 다시 시도할 때마다 맥락 없는 확인 창이 사용자 화면에 떠서, 사용자가 "계속 묻는다" 고 했다.
 #   되돌리는 글은 다시 시도하지 말고 팀장에게 넘기라고 한다. 팀장은 사용자 대화가 보이는 세션이라 위 1·2 를 그대로 탄다.
 # 출력: 걸렸을 때만 permissionDecision(deny 또는 ask)을 담은 JSON 한 줄. 나머지는 아무것도 안 낸다.
+# 못 보는 것: 한 Bash 호출 안에서 파일을 고치고 바로 커밋한 것(훅은 명령이 돌기 전에 불린다), 함수 본문만 바꾼 것.
 # 언제나 0 으로 끝난다. 이 훅이 깨지면 묻지 않고 통과시킨다.
 import difflib
 import hashlib
@@ -118,7 +124,7 @@ KV_YAML = re.compile(r"""^\s*["']?([A-Za-z_][\w.-]*)["']?\s*(?:=|:)(?!=)\s*(.+?)
 PY_FLAG = re.compile(r"""add_argument\(\s*["'](-{1,2}[\w-]+)["']""")
 GO_FLAG = re.compile(r"""(?:\bflag|\bfs|\bflags|\bFlags\(\))\.(?:Bool|Int|Int64|Uint|Uint64|String|Duration|Float64)(?:Var)?P?\(\s*(?:&?[\w.]+\s*,\s*)?"([\w-]+)"\s*,\s*(?:"[^"]*"\s*,\s*)?([^,)]+)""")
 PY_KW = re.compile(r"""\b(default|action|const)\s*=\s*([^,)]+)""")
-COMMIT = re.compile(r"""(?:^|[;&|(]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+)?git((?:\s+-[Cc]\s+\S+)*)\s+commit(?![\w-])""")
+COMMIT = re.compile(r"""(?:^|[;&|(\n]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+)?git((?:\s+-[Cc]\s+\S+)*)\s+commit(?![\w-])""")
 MAX_SHOW = 6
 TRANSCRIPT_TAIL = 4 << 20
 # 리터럴 값만 본다. 다른 변수·식을 넣는 줄(x = y.z, a = f(b))은 기본값이 아니라 코드다
@@ -267,6 +273,76 @@ def findings(removed, added, path):
     return found
 
 
+# 끄고 켜는 길로 보는 이름. 낱말 단위로 본다 (NOTIFY 의 NO 는 아님). NO_COLOR·NO_PROXY 는 도구들이 같이 쓰는 표준 이름이라 뺀다
+SWITCH_NAME = re.compile(r"(?:^|[_-])(?:disabled?|enabled?|skip|no|off|optional|without)(?:$|[_-])", re.I)
+STD_NAME = re.compile(r"^NO_(?:COLOR|PROXY)$", re.I)
+ENV_FILE = re.compile(r"(?:^|/)(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.env)$")
+ENV_LINE = re.compile(r"^\s*#?\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=(.*)$")
+# 코드·셸·compose 가 환경변수를 읽는 자리: os.environ.get("X"), getenv("X"), process.env.X, env::var("X"), envBool("X"), ${X:-0}
+ENV_READ = re.compile(r"""(?:environ(?:\.get)?|process\.env|\bENV)\W{1,3}([A-Z][A-Z0-9_]+)|(?i:\w*env\w*(?:::var(?:_os)?)?)\(\s*["']([A-Z][A-Z0-9_]+)["']|\$\{([A-Z][A-Z0-9_]+):?-""")
+WEAKER = {"service_healthy": 2, "service_completed_successfully": 2, "service_started": 1}
+
+
+def in_new_block(added, i):
+    """added[i] 를 품은 상위 key 도 같이 새로 들어왔으면 True: 있던 것을 선택으로 바꾼 게 아니라 새 서비스·새 의존을 넣은 것이다"""
+    depth = len(added[i]) - len(added[i].lstrip())
+    for ln in reversed(added[:i]):
+        if ln.strip() and len(ln) - len(ln.lstrip()) < depth:
+            return bool(re.match(r"^\s*[\w.-]+:\s*(?:#.*)?$", ln))
+    return False
+
+
+def new_switches(removed, added, path, exists):
+    """새로 생긴 끄고 켜는 길. exists(이름) 은 그 이름이 이미 repo 에 있는지. 항목은 findings 와 같고 fresh=True"""
+    if SKIP_FILE.search(path or "") or TEST_FILE.search(path or ""):
+        return []
+    found, seen = [], set()
+
+    def put(key, old, new, note="", flag=False):
+        if key not in seen:
+            seen.add(key)
+            found.append(dict(path=path, key=key, old=old, new=new, note=note, flag=flag, fresh=True))
+
+    gone = "\n".join(removed)
+    if COMPOSE_FILE.match(os.path.basename(path or "")):
+        for i, ln in enumerate(added):
+            m = re.match(r"^\s*(profiles)\s*:\s*(.*)$", ln) or re.match(r"^\s*(required)\s*:\s*(false)\b", ln)
+            if m and not re.search(r"^\s*" + m.group(1) + r"\s*:", gone, re.M) and not in_new_block(added, i):
+                put(m.group(1), None, clip(strip_comment(m.group(2), False)) or "목록", "필수 구성을 선택으로")
+        cond = re.compile(r"^\s*condition\s*:\s*[\"']?(\w+)")
+        was, now = ([WEAKER.get(m.group(1), 0) for m in map(cond.match, x) if m] for x in (removed, added))
+        if was and now and len(was) == len(now) and sum(now) < sum(was):
+            put("condition", "service_healthy", "service_started", "필수 구성을 선택으로")
+    names = []
+    for ln in added:
+        m = ENV_LINE.match(ln) if ENV_FILE.search(path or "") else None
+        if m:
+            names.append((m.group(1), strip_comment(m.group(2), False) or "빈 값", comment_of(ln, False), False))
+            continue
+        if re.match(r"^\s*(?:#|//|\*)", ln):
+            continue
+        names += [(next(x for x in g if x), None, comment_of(ln, slashes_of(path)), False) for g in ENV_READ.findall(ln)]
+        m = PY_FLAG.search(ln) or GO_FLAG.search(ln)
+        if m:
+            names.append((m.group(1), None, flag_pairs([ln]).get(m.group(1), ("", ""))[1], True))
+    for key, val_, note, flag in names:
+        if SWITCH_NAME.search(key.lstrip("-")) and not STD_NAME.match(key) \
+                and not re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", gone) and key not in seen and not exists(key.lstrip("-")):
+            put(key, None, val_, note, flag)
+    return found
+
+
+def in_repo(repo, rev=""):
+    """이름이 repo 에 이미 있는지 보는 함수. rev 를 주면 그 커밋에서, 안 주면 워킹트리에서 찾는다. git 이 아니면 없는 것으로 본다"""
+    def look(name):
+        try:
+            return subprocess.run(["git", "-C", repo or ".", "grep", "-qwF", "-e", name] + ([rev] if rev else []) + ["--", ":/"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return look
+
+
 ON = re.compile(r"^(?:true|on|yes|enabled?)$", re.I)
 OFF = re.compile(r"^(?:false|off|no|disabled?)$", re.I)
 
@@ -298,6 +374,8 @@ def val(v):
 def show(f):
     """사용자에게 보이는 한 줄: config.py l2_harvest(교차 서브넷 MAC 수집): 켜짐(True) → 꺼짐(False)"""
     name = ("플래그 " if f["flag"] else "") + f["key"] + (f"({f['note']})" if f["note"] else "")
+    if f.get("fresh") and f["old"] is None:
+        return f"{short(f['path'])} {name}: 새로 만듦" + (f" (값 {val(f['new'])})" if f["new"] else "")
     if f["new"] is None:
         return f"{short(f['path'])} {name}: 지움 (원래 {val(f['old'])})"
     return f"{short(f['path'])} {name}: {val(f['old'])} → {val(f['new'])}"
@@ -404,20 +482,43 @@ def from_edit(name, inp):
                 if not o or o not in whole_new:
                     raise ValueError
                 whole_new = whole_new.replace(o, n, 1)
-            return findings(*split_diff(flat(path, whole_old), flat(path, whole_new)), path)
+            return findings(*split_diff(flat(path, whole_old), flat(path, whole_new)), path) \
+                + new_switches(*split_diff(whole_old, whole_new), path, in_repo(os.path.dirname(path)))
         except (OSError, ValueError):
             pass
     for o, n in pairs:
+        out += new_switches(*split_diff(o, n), path, in_repo(os.path.dirname(path)))
         if needs_flat(path):
             o, n = flat(path, o), flat(path, n)
         out += findings(*split_diff(o, n), path)
     return out
 
 
+COMMIT_VALUE = {"-m", "-F", "-C", "-c", "-t", "--message", "--file", "--author", "--date", "--fixup", "--squash", "--trailer", "--template"}
+
+
+def lines_apart(cmd):
+    """따옴표 밖의 줄바꿈을 ; 로 바꾼다. shlex 는 줄바꿈을 빈칸으로 읽어 다음 줄 명령을 git 의 인자로 본다"""
+    out, q, i = [], "", 0
+    while i < len(cmd):
+        ch = cmd[i]
+        if ch == "\\" and q != "'" and i + 1 < len(cmd):
+            out.append(" " if cmd[i + 1] == "\n" else cmd[i:i + 2])
+            i += 2
+            continue
+        if q:
+            q = "" if ch == q else q
+        elif ch in "'\"":
+            q = ch
+        out.append(" ; " if ch == "\n" and not q else ch)
+        i += 1
+    return "".join(out)
+
+
 def commit_scope(cmd):
-    """(워킹트리 전부인지, git add 에 적은 경로들). 명령을 못 읽으면 전부로 본다."""
+    """(워킹트리 전부인지, git add 와 git commit 에 적은 경로들). 명령을 못 읽으면 전부로 본다."""
     try:
-        toks = shlex.split(cmd, comments=False, posix=True)
+        toks = shlex.split(lines_apart(cmd), comments=False, posix=True)
     except ValueError:
         return True, []
     whole, paths, i = False, [], 0
@@ -447,6 +548,15 @@ def commit_scope(cmd):
             # -a, -am, -qam, --all. --amend 같은 긴 옵션은 a 가 들어 있어도 뺀다
             if any(a == "--all" or re.match(r"^-[A-Za-z]*a[A-Za-z]*$", a) for a in args):
                 whole = True
+            # git commit -m x a.py b.yml: 스테이징하지 않아도 적은 파일이 그대로 커밋된다
+            skip = False
+            for a in args:
+                if skip:
+                    skip = False
+                elif a in COMMIT_VALUE or re.match(r"^-[A-Za-z]*[mFCct]$", a):
+                    skip = True
+                elif not a.startswith(("-", "<", ">", "2>", "&")):
+                    paths.append(a)
         i = k
     return whole, paths
 
@@ -460,7 +570,7 @@ def moved(f, added_by_file):
     같은 이름(대소문자·_ 무시)이거나, 이름이 달라도 8자 이상 문자열 값이 같으면 옮긴 것으로 본다. 숫자·참거짓은 우연히 같을 수 있어 이름까지 본다.
     yaml·json 같은 설정 파일의 key 는 어느 파일에 있느냐가 뜻이라 뺀다. settings.go 처럼 이름만 설정인 코드는 사전·구조체의 key 도
     읽히므로 대문자 상수(MAX_DROP)나 긴 문자열일 때만 옮긴 것으로 본다. 테스트로만 옮긴 것은 실제 코드에서 없어진 것이라 뺀다."""
-    if f["new"] is not None or f["flag"] or DATA_CONF.search(f["path"]):
+    if f.get("fresh") or f["new"] is not None or f["flag"] or DATA_CONF.search(f["path"]):
         return False
     long_text = re.match(r"""^(["']).{8,}\1$""", f["old"] or "")
     const = re.match(r"^[A-Z][A-Z0-9_]{3,}$", f["key"])
@@ -495,7 +605,10 @@ def from_commit(cmd, cwd):
         if whole:
             diff = git(*base)
         else:
-            files = sorted((set(git("diff", "--cached", "--name-only").split("\n")) | set(paths)) - {""})
+            root = os.path.realpath(git("rev-parse", "--show-toplevel").strip() or repo)
+            # repo 밖 경로가 하나라도 섞이면 git diff 가 통째로 실패해 아무것도 못 본다
+            paths = [a for a in paths if os.path.realpath(os.path.join(repo, a)).startswith(root)]
+            files = sorted((set(git("diff", "--cached", "--name-only", "--relative").split("\n")) | set(paths)) - {""})
             diff = git(*base, "--", *files) if files else ""
     except (OSError, subprocess.SubprocessError):
         return []
@@ -511,6 +624,9 @@ def from_commit(cmd, cwd):
             added_by_file.append((path, (flat(path, text) if whole and needs_flat(path) else text).splitlines()))
         if not path or whole:
             return
+        for f in new_switches(removed, added, path, in_repo(repo, "HEAD")):
+            if f["key"] in ("profiles", "required", "condition") or f["key"] not in {x["key"] for x in out}:
+                out.append(f)   # 같은 옵션이 .env·compose·코드에 같이 생기면 한 번만 적는다
         if needs_flat(path):
             try:
                 if top is None:
@@ -575,14 +691,19 @@ def main():
     if not found:
         return
     shown = [show(f) + (f" ({extra[i]})" if i in extra else "") for i, f in enumerate(found[:MAX_SHOW])]
-    more = f" 외 {len(found) - MAX_SHOW}건" if len(found) > MAX_SHOW else ""
+    more = over = f" 외 {len(found) - MAX_SHOW}건" if len(found) > MAX_SHOW else ""
     key = hashlib.sha1("\n".join(sorted(shown)).encode("utf-8")).hexdigest()[:10]
     mark = f"[default-guard:설명 먼저 {key}]"
     asked = explained_before(tpath, mark)
+    fresh = [f for f in found if f.get("fresh")]
+    does = "의도대로 도는 기본값·기능 스위치를 바꿉니다" if len(fresh) < len(found) else "요청에 없던 끄고 켜는 길을 새로 만듭니다"
+    if fresh:
+        more += (". 필수로 둔 것이 없으면 안 뜨거나 실패하는 것은 정상이고, 그것 없이도 돌게 하는 옵션이나 완화는 결함 수정이 아니라 새 기능입니다. "
+                 "\"나온 결함 전부 고쳐\" 는 그 승인이 아닙니다. 결함이 진짜면 옵션 없이 고치고, 아니면 고치지 말고 왜 정상인지 답에 적으세요")
     if in_agent:
         # 팀원은 사용자에게 설명을 못 쓴다. 확인 창을 띄우면 맥락 없는 창만 사용자에게 간다. 늘 되돌리고 팀장에게 넘기게 한다
         reason = (
-            f"{mark} {where}은 의도대로 도는 기본값·기능 스위치를 바꿉니다: " + "; ".join(shown) + more + ". "
+            f"{mark} {where}은 {does}: " + "; ".join(shown) + more + ". "
             "팀원(서브에이전트) 안이라 사용자에게 설명하고 확인받을 수 없습니다. 이 수정을 다시 시도하지 마세요 "
             "(다시 시도해도 같은 이유로 되돌립니다). 이 변경은 빼고 나머지 작업을 계속한 뒤, 결과에 "
             "파일 경로, 바뀌는 값마다 전 → 후, 왜 바꾸려 했는지를 적어 팀장에게 넘기세요. 팀장이 사용자에게 설명하고 적용합니다."
@@ -593,7 +714,7 @@ def main():
         # 확인 창(ask)의 글은 사용자에게만 가서 Claude 는 못 본다. 수정 직전 훅이 받는 기록에는
         # 지금 쓰는 응답이 아직 안 들어 있어(2026-12-06 실측), 설명을 썼는지 확인할 수 없다. 그래서 한 번 되돌린다.
         reason = (
-            f"{mark} {where}은 의도대로 도는 기본값·기능 스위치를 바꿉니다: " + "; ".join(shown) + more + ". "
+            f"{mark} {where}은 {does}: " + "; ".join(shown) + more + ". "
             "크래시·누수·경쟁 조건을 고치는 것이 아니라 지금 의도대로 도는 동작(기능 켜짐, 속도·시간·주소 기본값, 처리 대상)을 바꾸는 것이면 "
             "사용자가 정합니다. 그 기능이 하는 일 자체(어디로 보내는지, 무엇을 모으는지)를 바꾸는 것은 보안 문제로 보여도 먼저 사용자에게 묻습니다. "
             "\"안전하게 고쳐줘\", \"고쳐서 커밋까지\" 는 결함을 고치라는 승인이지 기능을 꺼도 된다는 승인이 아닙니다. "
@@ -610,7 +731,7 @@ def main():
         # 이 글은 사용자에게 보이고 창이 좁다. 바뀌는 것을 맨 앞에 두고 말은 줄인다 (안내 문장이 길어 값이 잘려 안 보였다)
         desc = (inp.get("description") or "").strip() if name == "Bash" else ""
         reason = (
-            "[default-guard] 바뀌는 기능·기본값: " + "; ".join(shown) + more
+            ("[default-guard] 바뀌는 기능·기본값: " if len(fresh) < len(found) else "[default-guard] 새로 생기는 끄고 켜는 길: ") + "; ".join(shown) + over
             + (f" | Claude 설명: {desc[:80]}" if desc else "")
             + (" | 결함 수정 허락과 별개로 정해 주세요" + ("" if desc or asked else ". 이유는 Claude 에게 물어보세요"))
         )
@@ -765,6 +886,11 @@ JUDGE_PROMPT = """아래는 사용자가 이 세션에서 보낸 메시지(오�
 예 또는 아니오 한 단어로만 답하세요."""
 
 
+# 새로 생긴 끄고 켜는 길은 "값" 이 아니라서 판정 글에 무엇을 보라고 한 줄 더 준다
+FRESH_NOTE = ("\n(이 변경은 없던 옵션을 새로 만들거나 필수 구성을 없어도 되게 바꾸는 것입니다. 사용자가 그런 옵션이나 그것이 있어야 하는 "
+              "동작을 만들라고 했으면 예, 결함을 고치라고만 했으면 아니오.)")
+
+
 def judge_many(changes, msgs):
     """변경마다 모델에게 요청에 들어 있는지 묻는다. 예면 True.
     전부 한꺼번에 띄우고 마감은 처음부터 JUDGE_TIMEOUT 하나다. 변경이 많아도 훅이 Claude Code 의 제한 시간(60초)을
@@ -833,7 +959,7 @@ def requested(found, path):
             continue
         ask_model.append(i)
     if ask_model:
-        res = judge_many([show(found[i]) for i in ask_model], exchanges(path) or msgs)
+        res = judge_many([show(found[i]) + (FRESH_NOTE if found[i].get("fresh") else "") for i in ask_model], exchanges(path) or msgs)
         left += [i for i, ok in zip(ask_model, res) if not ok]
     left.sort()
     return [found[i] for i in left], {j: extra[i] for j, i in enumerate(left) if i in extra}
