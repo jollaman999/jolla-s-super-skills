@@ -346,9 +346,9 @@ expect pass "Go const 블록의 상수를 새 파일로 옮김"   "$(git -C "$M"
 git -C "$M" reset -q; mv_reset; drop MAX_DROP src/a.rs; printf 'pub const MAX_DROP: f64 = 0.5;\n' >> "$M/src/b.rs"
 expect ask  "옮기면서 값을 바꿈"                    "$(bash_in "$M" 'git commit -qam x')"
 mv_reset; drop MAX_DROP src/a.rs; printf 'const MAX_DROP: f64 = 0.25;\n' >> "$M/tests/t.rs"
-expect ask  "테스트로만 옮김"                       "$(bash_in "$M" 'git commit -qam x')"
+expect pass "테스트로만 옮김 (코드 상수가 없어진 것)"                       "$(bash_in "$M" 'git commit -qam x')"
 mv_reset; drop MAX_DROP src/a.rs; printf 'const MAX_SKEW: f64 = 0.25;\n' >> "$M/src/b.rs"
-expect ask  "숫자만 우연히 같은 다른 상수"           "$(bash_in "$M" 'git commit -qam x')"
+expect pass "숫자만 우연히 같은 다른 상수 (코드 상수가 없어진 것)"           "$(bash_in "$M" 'git commit -qam x')"
 mv_reset; drop max_rate config.yaml; printf 'max_rate: 40\n' >> "$M/config.test.yaml"
 expect ask  "설정 key 를 다른 설정 파일로 옮김"      "$(bash_in "$M" 'git commit -qam x')"
 mv_reset; printf 'const DEFAULT_NAME = "update-install.problem"\n' > "$M/src/n.go"; git -C "$M" add -A; git -C "$M" -c user.email=t@t -c user.name=t commit -qm n
@@ -423,6 +423,31 @@ expect pass "다른 파일만 적은 커밋"                  "$(bash_in "$N" 'g
 expect pass "줄바꿈이 든 메시지에 파일 이름"          "$(bash_in "$N" 'git commit -q -m "a
 compose.yml" app/mail.py')"
 n_reset
+
+echo "== 시킨 작업에 딸린 변경"
+expect pass "컴파일 언어의 상수를 지움"              "$(edit src/adapt.rs 'const MIN_ACTIVE_TICKS: u32 = 10;' '')"
+expect pass "settings.rs 의 상수를 지움"             "$(edit src/settings.rs 'const DEFAULT_STEP: u32 = 2;' '')"
+expect pass "파이썬 코드 상수를 지움"                "$(edit app/client.py 'MAX_DROP = 0.25' '')"
+expect pass "문자열 상수를 다른 상수로"              "$(edit src/a.go 'const HostDefault = "same"' 'const HostDefault = samehost.Same')"
+expect pass "테스트 파일의 값"                      "$(edit tests/config.py '    "timeout": 40,' '    "timeout": 5,')"
+expect pass "데모 폴더의 설정"                      "$(edit demo-gif/config.yaml 'polling_rate: 1000' 'polling_rate: 500')"
+expect ask  "켜고 끄는 상수를 지움"                  "$(edit src/adapt.rs 'const ENABLE_CACHE: bool = true;' '')"
+expect ask  "설정 파일의 key 를 지움"                "$(edit conf/config.yaml 'timeout: 40' '')"
+
+echo "== 되묻지 말라고 한 세션"
+asked_with() { # <사용자 메시지>  모델에게 간 글을 낸다
+  "$PY" -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}},ensure_ascii=False))' "$1" > "$TMPD/deleg.jsonl"
+  "$PY" -c 'import json,sys; print(json.dumps({"tool_name":"Edit","transcript_path":sys.argv[1],"tool_input":{"file_path":"app/config.py","old_string":"    \"send_rate\": 20,","new_string":"    \"send_rate\": 40,"}}))' "$TMPD/deleg.jsonl" \
+    | FAKE_IN="$TMPD/deleg.in" "$PY" "$HOOK" >/dev/null; cat "$TMPD/deleg.in"; rm -f -- "${TMPD:?}/deleg.in"
+}
+wide() { # <넓음|좁음> <설명> <메시지>
+  local got; asked_with "$3" | grep -qF '아래 셋 중 하나입니다' && got=넓음 || got=좁음
+  if [ "$got" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf '  실패  %s: %s 판정이어야 하는데 %s\n' "$2" "$1" "$got"; fi
+}
+wide 넓음 "승인받지 말고 계속"        "승인받지말고 알아서 계속해"
+wide 넓음 "묻지 말고"                "이 PC 서비스 교체도 묻지 말고 해"
+wide 좁음 "설계 승인은 필요 없어"      "검토해서 고쳐줘. 설계 승인은 필요 없어, 바로 고치고 커밋까지"
+wide 좁음 "알아서 손봐"              "이거 알아서 손봐"
 
 echo "== 깨지지 않음"
 expect pass "빈 입력"     ""
