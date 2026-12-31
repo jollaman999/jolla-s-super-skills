@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PreToolUse 훅 (Bash). 횟수 상한 없는 대기 루프를 실행 전에 막는다.
+# PreToolUse 훅 (Bash). 횟수 상한 없는 대기 루프, 검증과 커밋을 한 호출에 넣은 것, 사용자에게 승인을 묻게 될 rm 모양을 실행 전에 막는다.
 #
 # 규칙(CLAUDE.md 원격 명령 절의 "until 폴링에는 횟수 상한")은 있는데 문서로는 안 막혔다.
 # 7주치 기록에서 루프가 든 Bash 명령 613개를 이 판정에 돌리면 39개가 걸리고, 그중 37개가 서브에이전트였다.
@@ -23,6 +23,17 @@
 #   검증(go test·make·pytest·bash -n ...)이 git commit 보다 앞에 있으면 연결 방식과 상관없이 막는다.
 #   && 로 이은 것도 막는다 - 검증 출력을 보지 않고 커밋하는 것이 같기 때문이다.
 #   이 검사를 따로 훅으로 두지 않은 것은, 이미 설치된 PC 들이 다시 설치하지 않아도 자동 업데이트만으로 걸리게 하려는 것이다.
+#
+# 하나 더: Claude Code 에 든 rm 안전 검사가 사용자에게 물을 모양. 실행 전에 Claude 에게 되돌려 안 묻는 모양으로 다시 쓰게 한다.
+#   그 검사는 무엇을 지우는지가 아니라 명령을 끝까지 읽을 수 있는지를 봐서, 방금 만든 임시 파일을 지울 때도 묻고 권한 확인을 꺼도 묻는다.
+#   아래는 전부 Claude Code 2.1.358 에서 명령을 하나씩 돌려 본 것이다 (2026-12-31).
+#   (1) rm·rmdir 대상이 "$S/$f" 처럼 변수로 시작해 바로 / 와 변수가 온다. "${S:?}/$f", "$S/글자$f", 둘 다 글자로 대입한 것은 안 묻는다
+#   (2) sh -c '...' 안에 받은 인자를 쓰는 함수가 있고 "$@"·$1·$cmd 를 명령으로 실행하거나 eval "$(...)" 을 하는데, 같은 호출에 rm 이 있다.
+#       같은 내용을 파일이나 heredoc 으로 돌리면 안 묻는다. eval 은 묻는 때와 안 묻는 때가 있는데 가르는 기준을 못 찾아 다 되돌린다
+#   (3) zsh 에만 있는 ${(f)x}, ${${x}...} 문법. rm 이 없어도 묻는다
+#   (4) cd 뒤에 상대 경로로 rm 폴더/*. cd 가 절대 경로여도 묻는다. 절대 경로/*, 폴더/접두사*, (cd ..; rm ..) 는 안 묻는다
+#   셸 heredoc 과 ssh 로 넘기는 문자열 안은 그 검사가 안 물어서 여기서도 안 본다.
+#   rm 이 (2) 의 스크립트 안에만 있으면 되돌리지 않는다. 파일로 옮기라고 하면 무엇을 지우는지가 검사에서 가려진다. 사용자가 보고 정한다.
 #
 # 입력: 훅 JSON (stdin). tool_name, tool_input.command 를 쓴다.
 # 출력: 막을 때만 permissionDecision=deny 를 담은 JSON 한 줄. 나머지는 아무것도 안 낸다.
@@ -50,8 +61,8 @@ LAUNCHER = re.compile(
 )
 
 
-def strip_heredocs(text):
-    """셸이 받지 않는 heredoc 본문을 지운다. timeout 으로 감싼 셸 heredoc 도 상한이 있으니 지운다."""
+def strip_heredocs(text, keep_shell=True):
+    """셸이 받지 않는 heredoc 본문을 지운다. keep_shell 이 False 면 셸이 받는 것도 지운다. timeout 으로 감싼 셸 heredoc 도 상한이 있으니 지운다."""
     lines = text.split("\n")
     out = []
     i = 0
@@ -62,7 +73,7 @@ def strip_heredocs(text):
         for m in HEREDOC.finditer(line):
             strip_tabs, word = m.group(1) == "-", m.group(3)
             head = line[:m.start()]
-            keep = re.search(r"(?:^|[\s;&|(])" + SHELLS + r"\b", head) and not TIMEOUT_WORD.search(head)
+            keep = keep_shell and re.search(r"(?:^|[\s;&|(])" + SHELLS + r"\b", head) and not TIMEOUT_WORD.search(head)
             while i < len(lines):
                 body = lines[i]
                 i += 1
@@ -223,6 +234,105 @@ def verify_then_commit(command):
     return None
 
 
+RM = re.compile(CMDPOS + r"(?:command[ \t]+)?(rm|rmdir)[ \t]+")
+SHELL_C = re.compile(r"\b(?:bash|sh|zsh|dash|ksh)[ \t]+(?:-\S+[ \t]+)*-[A-Za-z]*c[ \t]*$")
+VAR_VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))/+\$(?:\{(\w+)[^}]*\}|(\w+))")
+FUNC = re.compile(r"(?:^|[\s;&|(){}])(?:[\w-]+[ \t]*\(\)|function[ \t]+[\w-]+(?:[ \t]*\(\))?)\s*\{")
+POSITIONAL = re.compile(r"\$\{?[@*1-9]")
+DYN_CMD = re.compile(r"(?:^|(?<=[\n;&|({])|(?<=\bthen)|(?<=\bdo)|(?<=\belse))[ \t]*(\"?\$\{?[@*\w])")
+EVAL_SUB = re.compile(CMDPOS + r"(eval[ \t]+\"?\$\()")
+ZSH_FLAG = re.compile(r"\$\{(?:\([A-Za-z@]|\$\{)")
+CD = re.compile(CMDPOS + r"(cd)[ \t]+[^\s;&|)]")
+REL_ALL = re.compile(r"[\w.][^\s$~]*/\*$")
+
+
+def inside(spans, pos):
+    return any(s < pos < e for s, e in spans)
+
+
+def rm_words(text, spans):
+    """따옴표 밖에 있는 rm·rmdir 마다 (위치, 그 인자 낱말들). 낱말의 따옴표는 남긴다."""
+    for m in RM.finditer(text):
+        if inside(spans, m.start(1)):
+            continue
+        words, cur, q, i = [], "", None, m.end()
+        while i < len(text):
+            c = text[i]
+            if c == "\\" and q != "'":
+                cur += text[i:i + 2]
+                i += 2
+                continue
+            if q:
+                q = None if c == q else q
+            elif c in "'\"":
+                q = c
+            elif c in "\n;&|)" or c in " \t":
+                if cur:
+                    words.append(cur)
+                cur = ""
+                if c not in " \t":
+                    break
+                i += 1
+                continue
+            cur += c
+            i += 1
+        if cur:
+            words.append(cur)
+        yield m.start(1), words
+
+
+def literal_var(name, text):
+    """이 명령 안에서 글자로만 대입된 변수인가. 그러면 안전 검사가 값을 알아서 안 묻는다."""
+    if re.search(r"\bfor[ \t]+%s\b|\bread\b[^;\n]*\b%s\b" % (name, name), text):
+        return False
+    vals = re.findall(r"(?:^|(?<=[\s;&|(]))%s=(\"[^\"]*\"|'[^']*'|[^\s;&|]*)" % name, text)
+    return bool(vals) and all(v.strip("'\"") and "$" not in v and "`" not in v for v in vals)
+
+
+def rm_prompt(command):
+    """안전 검사가 사용자에게 물을 모양이면 Claude 에게 줄 말을 낸다. 아니면 None."""
+    text = strip_comments(strip_heredocs(command.replace("\r\n", "\n"), keep_shell=False))
+    spans = quote_spans(text)
+    m = next((m for m in ZSH_FLAG.finditer(text)
+              if not any(s < m.start() < e and text[s] == "'" for s, e in spans)), None)
+    if m:
+        return ("zsh 에만 있는 `%s...}` 문법" % m.group(0),
+                "줄마다 돌 때는 `while IFS= read -r l; do ...; done < <파일>` 로 쓰세요.")
+    scripts = []
+    for s, e in spans:
+        if SHELL_C.search(text[max(0, s - 200):s]):
+            body = text[s + 1:e]
+            scripts.append(re.sub(r"\\([\"$`\\])", r"\1", body) if text[s] == '"' else body)
+    outer = list(rm_words(text, spans))
+    for unit, rms in [(text, outer)] + [(b, list(rm_words(b, quote_spans(b)))) for b in scripts]:
+        for _, words in rms:
+            for w in words:
+                v = VAR_VAR.match(w.replace('"', ""))
+                if v and not all(literal_var(n, unit) for n in v.groups() if n):
+                    a = v.group(1) or v.group(2)
+                    return ("지울 대상 `%s`" % w[:80],
+                            "첫 변수를 `${%s:?}` 로 쓰면(`\"${%s:?}/...\"`) 묻지 않습니다. 변수가 비면 멈추므로 더 안전하기도 합니다." % (a, a)
+                            if not a.isdigit() else "절대 경로를 그대로 적거나 이름 있는 변수에 담아 `${이름:?}` 로 쓰세요.")
+    if not outer:
+        return None
+    cds = [m.start(1) for m in CD.finditer(text)
+           if not inside(spans, m.start(1)) and not text[:m.start(1)].rstrip(" \t").endswith("(")]
+    for pos, words in outer:
+        w = next((w for w in words if REL_ALL.match(w)), None)
+        if w and cds and cds[0] < pos:
+            return ("`cd` 뒤에 상대 경로로 지우는 `%s`" % w[:80],
+                    "`cd` 에 기대지 말고 절대 경로로 쓰세요(`/절대/경로/%s`). 이름이 정해진 파일이면 하나씩 적거나 접두사를 붙입니다." % w[:80])
+    for b in scripts:
+        if not (FUNC.search(b) and POSITIONAL.search(b)):
+            continue
+        bs = quote_spans(b)
+        if any(not inside(bs, m.start(1)) for r in (DYN_CMD, EVAL_SUB) for m in r.finditer(b)):
+            return ("`sh -c` 안에 함수와, 돌려 봐야 아는 명령(`\"$@\"`, `$1`, `$cmd`, `eval \"$(...)\"`)이 있는데 같은 호출에 `rm` 이 있는 것",
+                    "그 스크립트를 스크래치패드 파일로 써서 `bash <파일>` 로 돌리세요. "
+                    "`rm` 은 그 파일에 넣지 말고 지금처럼 밖에, 무엇을 지우는지 보이게 둡니다.")
+    return None
+
+
 def main():
     d = json.load(sys.stdin)
     if d.get("tool_name") != "Bash":
@@ -242,6 +352,17 @@ def main():
                                                      "permissionDecision": "deny",
                                                      "permissionDecisionReason": msg}}, ensure_ascii=False))
             return
+    hit = rm_prompt(cmd) if "rm" in cmd or "${(" in cmd or "${${" in cmd else None
+    if hit:
+        msg = (
+            "[until-guard] 실행하지 않았습니다. %s 때문에 Claude Code 의 rm 안전 검사가 사용자에게 승인을 묻습니다. "
+            "사용자에게 넘기지 말고 모양만 바꿔 다시 내세요. %s 지우는 대상은 늘리지 않습니다 (CLAUDE.md 범위 준수 절)."
+            % hit
+        )
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "permissionDecision": "deny",
+                                                 "permissionDecisionReason": msg}}, ensure_ascii=False))
+        return
     if "until" not in cmd and "while" not in cmd:
         return
     loops = uncapped_loops(cmd)
