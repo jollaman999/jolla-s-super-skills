@@ -35,6 +35,8 @@
 #   셸 heredoc 과 ssh 로 넘기는 문자열 안은 그 검사가 안 물어서 여기서도 안 본다.
 #   지울 곳이 전부 임시 폴더(/tmp, /var/tmp) 안이라고 풀리는 때만 되돌린다. 작업 폴더·결과물이거나 어디인지 모르면 그대로 둬서 사용자에게 묻게 한다.
 #   모양만 보고 되돌리던 판은 ~/project/results 를 지우는 명령도 안 묻는 모양으로 바꾸게 해, 떴어야 할 확인 창을 없앴다.
+#   임시 폴더 안이어도 다시 필요할 만한 것(오래 돌린 기록, 커밋 안 한 worktree, 다른 세션 것 ...)이면 모양과 상관없이 지우지 않게 되돌린다.
+#   무엇을 그렇게 보는지는 temp_value.py 에 있다.
 #   rm 이 (2) 의 스크립트 안에만 있으면 되돌리지 않는다. 파일로 옮기라고 하면 무엇을 지우는지가 검사에서 가려진다. 사용자가 보고 정한다.
 #
 # 입력: 훅 JSON (stdin). tool_name, tool_input.command 를 쓴다.
@@ -353,17 +355,26 @@ def is_temp(word, env, cwd):
     return all(any(p.startswith(r + "/") for r in roots) for p in (known, os.path.realpath(known)))
 
 
-def only_temp(text, spans, scripts, cwd):
-    """명령에 든 rm 의 대상이 전부 임시 폴더 안인가. 하나라도 못 풀면 False."""
+def loop_words(text):
+    """for 가 글자로 적힌 목록을 도는 변수의 {이름: [값]}."""
+    out = {}
+    for m in LOOP_VAR.finditer(text):
+        ws = (m.group(2) or "").split() if m.group(1) else []
+        if ws and not re.search(r"[$`*?\[{]", m.group(2)):
+            out[m.group(1)] = [w.strip("'\"") for w in ws]
+    return out
+
+
+def rm_operands(text, spans, scripts, cwd):
+    """명령에 든 rm·rmdir 의 대상마다 (rm 인가, 낱말, 변수 값, 그때의 작업 폴더, 도는 목록)."""
     outer_env = variables(text)
-    units = [(text, spans, outer_env, 0, cwd)]
+    units = [(text, spans, outer_env, cwd)]
     for start, double, body in scripts:
-        units.append((body, quote_spans(body), variables(body, outer_env if double else None), start,
+        units.append((body, quote_spans(body), variables(body, outer_env if double else None),
                       cwd_at(text, spans, start, cwd, outer_env)))
-    count = 0
-    for unit, sp, env, _, base in units:
+    for unit, sp, env, base in units:
+        loops = loop_words(unit)
         for pos, words in rm_words(unit, sp):
-            count += 1
             here = cwd_at(unit, sp, pos, base, env)
             skip = opts_done = False
             for w in words:
@@ -373,14 +384,41 @@ def only_temp(text, spans, scripts, cwd):
                 if w == "--" or (w[0] == "-" and not opts_done):
                     opts_done = opts_done or w == "--"
                     continue
-                if not is_temp(w, env, here):
-                    return False
+                yield not unit.startswith("rmdir", pos), w, env, here, loops
+
+
+def only_temp(text, spans, scripts, cwd):
+    """명령에 든 rm 의 대상이 전부 임시 폴더 안인가. 하나라도 못 풀면 False."""
+    if not all(is_temp(w, env, here) for _, w, env, here, _ in rm_operands(text, spans, scripts, cwd)):
+        return False
     # 따옴표 안(ssh 로 넘기는 것 등)에 풀지 않은 rm 이 더 있으면 모르는 것이다
+    count = len(list(rm_words(text, spans))) + sum(len(list(rm_words(b, quote_spans(b)))) for _, _, b in scripts)
     return count >= len(RM.findall(text))
 
 
-def rm_prompt(command, cwd=None):
-    """안전 검사가 사용자에게 물을 모양이고 지울 것이 전부 임시 폴더 안이면 Claude 에게 줄 말을 낸다. 아니면 None."""
+def temp_paths(text, spans, scripts, cwd):
+    """rm 이 임시 폴더에서 지울 경로들. 모르는 자리는 * 로 둔다."""
+    out = []
+    roots = tuple(r + "/" for r in TEMP_ROOTS)
+    for is_rm, w, env, here, loops in rm_operands(text, spans, scripts, cwd):
+        if not is_rm:
+            continue  # rmdir 은 빈 폴더만 지운다
+        envs = [env]
+        for name, vals in loops.items():
+            if re.search(r"\$\{?%s\b" % name, w):
+                envs = [dict(e, **{name: v}) for e in envs for v in vals][:200]
+        for e in envs:
+            path = expand(w, e)
+            if not path or path[0] in (ANY, "~") or (path[0] != "/" and not here):
+                continue
+            path = os.path.normpath(os.path.join(here or "/", path)).replace(ANY, "*")
+            if path.startswith(roots):
+                out.append(path)
+    return out
+
+
+def split_scripts(command):
+    """명령을 (따옴표 밖 글, 따옴표 자리, sh -c 스크립트들) 로 나눈다."""
     text = strip_comments(strip_heredocs(command.replace("\r\n", "\n"), keep_shell=False))
     spans = quote_spans(text)
     scripts = []
@@ -389,6 +427,12 @@ def rm_prompt(command, cwd=None):
             body = text[s + 1:e]
             double = text[s] == '"'
             scripts.append((s, double, re.sub(r"\\([\"$`\\])", r"\1", body) if double else body))
+    return text, spans, scripts
+
+
+def rm_prompt(command, cwd=None):
+    """안전 검사가 사용자에게 물을 모양이고 지울 것이 전부 임시 폴더 안이면 Claude 에게 줄 말을 낸다. 아니면 None."""
+    text, spans, scripts = split_scripts(command)
     hit = asking_shape(text, spans, [b for _, _, b in scripts])
     return hit if hit and only_temp(text, spans, scripts, cwd) else None
 
@@ -430,6 +474,19 @@ def asking_shape(text, spans, scripts):
     return None
 
 
+def kept_temp(cmd, d):
+    """임시 폴더에서 지우려는 것 중 다시 필요할 만한 것 [(경로, 이유)]. 못 가리면 []."""
+    try:
+        paths = temp_paths(*split_scripts(cmd), d.get("cwd"))
+        if not paths:
+            return []
+        sys.dont_write_bytecode = True
+        import temp_value
+        return temp_value.valuable(paths, d.get("transcript_path"), d.get("tool_use_id"))
+    except Exception:
+        return []
+
+
 def main():
     d = json.load(sys.stdin)
     if d.get("tool_name") != "Bash":
@@ -444,6 +501,21 @@ def main():
                 "&& 로 이어도 검증 출력을 보지 않고 커밋하게 됩니다 (CLAUDE.md git 쓰기 절 \"검증이 끝나야 커밋한다\"). "
                 "검증만 먼저 돌려 출력과 종료 코드를 보고, 통과했으면 다음 호출에서 git add·commit 하세요."
                 % hit
+            )
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                     "permissionDecision": "deny",
+                                                     "permissionDecisionReason": msg}}, ensure_ascii=False))
+            return
+    if "rm" in cmd:
+        keep = kept_temp(cmd, d)
+        if keep:
+            shown = ", ".join("`%s` (%s)" % k for k in keep[:5]) + (" 외 %d개" % (len(keep) - 5) if len(keep) > 5 else "")
+            msg = (
+                "[until-guard] 지우지 않았습니다. 다시 필요할 만한 것이 들어 있습니다: %s. "
+                "이것은 남기고 나머지만 지우세요. 사용자에게 지울지 묻느라 멈추지 말고, 끝 보고에 남긴 경로와 이유를 한 줄로 적습니다"
+                "(팀원이면 결과에 적어 팀장에게 넘깁니다). 사용자가 지우라고 하면 그때 지웁니다. "
+                "옮기거나 비우거나 다른 명령으로 지워서 피하지 않습니다. 도는 프로세스가 쓰는 중이면 내가 띄운 것인지 보고, 내 것이면 끝낸 뒤 지웁니다."
+                % shown
             )
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                      "permissionDecision": "deny",

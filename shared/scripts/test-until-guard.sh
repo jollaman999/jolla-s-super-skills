@@ -303,9 +303,6 @@ CMD
 chk allow "도는 이름에 .. 이 있음" <<'CMD'
 S=/tmp/w; for f in a ../../home; do rm -rf "$S/$f"; done
 CMD
-chk allow "/tmp 바로 아래를 훑음" <<'CMD'
-S=/tmp; for f in $(ls /tmp); do rm -rf "$S/$f"; done
-CMD
 chk allow "변수를 두 번 다르게 대입" <<'CMD'
 S=/tmp/w; S=/home/u/p; for f in a b; do rm -rf "$S/$f"; done
 CMD
