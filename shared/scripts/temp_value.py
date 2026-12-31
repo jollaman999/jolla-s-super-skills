@@ -324,8 +324,13 @@ def saved_elsewhere(d, rel):
 
 
 def real_repo(d):
-    """worktree 나 remote 가 있는 clone 인가. 시험하려고 git init 한 폴더는 아니다."""
-    return os.path.isfile(os.path.join(d, ".git")) or bool(git(d, "remote"))
+    """remote 가 있는 clone 이나 임시 폴더 밖의 repo 에서 딴 worktree 인가. 시험하려고 git init 한 폴더와 거기서 딴 worktree 는 아니다."""
+    if git(d, "remote"):
+        return True
+    if not os.path.isfile(os.path.join(d, ".git")):
+        return False
+    common = git(d, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return not common or not os.path.realpath(common).startswith(tuple(os.path.realpath(r) + "/" for r in ("/tmp", "/var/tmp")))
 
 
 def unsaved_git(d, deadline):

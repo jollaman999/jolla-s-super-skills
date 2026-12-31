@@ -112,6 +112,10 @@ try:
     sh("git", "init", "-q", "-b", "main", src)
     sh("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "a", cwd=src)
     sh("git", "worktree", "add", "-q", "--detach", wt, cwd=src)
+    mk("work/wt/new.go")
+    chk("지움", "시험하려고 git init 한 폴더에서 딴 worktree", hook("rm -rf " + wt))
+    os.remove(wt + "/new.go")
+    sh("git", "remote", "add", "origin", "https://example.com/x.git", cwd=src)  # 이제부터 진짜 repo 로 본다
     chk("지움", "변경 없는 worktree", hook("rm -rf " + wt))
     mk("work/wt/new.go")
     chk("남김", "커밋 안 한 변경이 있는 worktree", hook("rm -rf " + wt, model="1 남김 새로 짠 코드"), "커밋 안 한")
