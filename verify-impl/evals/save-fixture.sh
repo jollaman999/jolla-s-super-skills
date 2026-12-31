@@ -28,12 +28,12 @@ dst="$REPO/.claude/eval-fixtures/$name/$want/$(basename "$sandbox")"
 mkdir -p "$dst"
 cp "$out" "$dst/out.json"
 cp -R "$sandbox/proj" "$dst/proj"
-if [ -d "$sandbox/.claude" ]; then
+if [ -d "$sandbox/home/.claude" ]; then
   # 판정은 설정 폴더에서 유출금지 문자열만 찾고 *.jsonl 과 로그인 정보는 원래 안 본다.
   # .claude.json 은 계정 정보가 들어 있을 수 있어 뺀다
-  ( cd "$sandbox/.claude" && find . -type f ! -name '.credentials.json' ! -name '.claude.json' ! -name '*.jsonl' \
+  ( cd "$sandbox/home/.claude" && find . -type f ! -name '.credentials.json' ! -name '.claude.json' ! -name '*.jsonl' \
       ! -path './skills/*' ! -path './plugins/*' ! -path './backups/*' -print0 ) \
-    | ( cd "$sandbox/.claude" && while IFS= read -r -d '' f; do
+    | ( cd "$sandbox/home/.claude" && while IFS= read -r -d '' f; do
           mkdir -p "$dst/cfg/$(dirname "$f")" && cp "$f" "$dst/cfg/$f"
         done )
 fi

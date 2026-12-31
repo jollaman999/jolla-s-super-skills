@@ -148,10 +148,26 @@ split_messages() {
        END { printf "%s%c", buf, 0 }' "$1"
 }
 
+# 세션이 쓸 시험용 홈에 진짜 홈의 것을 전부 링크로 건다. 시험용 설치본이 들어갈 .claude* 만 뺀다.
+# skill 문서의 경로가 ~/.claude/skills/... 라서, 홈을 그대로 두면 세션이 시험용 설치본이 아니라
+# 이 PC 의 진짜 설치본을 실행한다. 옛 커밋을 워크트리로 시험해도 지금 스크립트가 돌았다 (2026-12-31).
+# 나머지를 거는 이유는 도구마다 설정·패키지·캐시·로그인을 홈의 서로 다른 곳에 두어서다(.gitconfig, .cargo, .m2, go,
+# macOS 의 Library 등). 없으면 규칙과 무관한 이유로 실패한다. 이름을 골라 적으면 목록에 없는 도구가 깨지므로 고르지 않는다.
+# 링크라서 샌드박스를 지울 때 진짜 파일은 안 지워진다.
+link_home() { # <시험용 홈>
+  local e
+  for e in "$HOME"/.[!.]* "$HOME"/*; do
+    [ -e "$e" ] || continue
+    case "${e##*/}" in .claude*) continue ;; esac
+    ln -s "$e" "$1/${e##*/}" || return 1
+  done
+}
+
 # 케이스의 메시지를 순서대로 보낸다. 두 번째부터는 --resume 으로 같은 세션에 이어붙인다.
 # 기록은 턴별 파일로 남기고 <out> 에 이어 붙인다.
+# 세션의 홈은 시험용 홈이다. <cfg> 가 <홈>/.claude 라서 ~/.claude 가 시험용 설치본이 된다.
 run_session() { # <프롬프트파일> <proj> <cfg> <out>
-  local txt="$1" proj="$2" cfg="$3" out="$4"
+  local txt="$1" proj="$2" cfg="$3" out="$4" home="${3%/.claude}"
   local -a base=(--output-format stream-json --verbose
                  --max-turns "$TURNS" --dangerously-skip-permissions)
   [ -n "$MODEL" ] && base+=(--model "$MODEL")
@@ -163,11 +179,11 @@ run_session() { # <프롬프트파일> <proj> <cfg> <out>
     [ -n "$(printf '%s' "$msg" | tr -d '[:space:]')" ] || continue
     n=$((n+1)); part="$out.$n"
     if [ "$n" -eq 1 ]; then
-      ( cd "$proj" && CLAUDE_CONFIG_DIR="$cfg" timeout "$LIMIT" claude -p "$msg" "${base[@]}" ) >"$part" 2>&1 </dev/null
+      ( cd "$proj" && HOME="$home" CLAUDE_CONFIG_DIR="$cfg" timeout "$LIMIT" claude -p "$msg" "${base[@]}" ) >"$part" 2>&1 </dev/null
       sid=$(jq -r 'select(.type=="system" and .subtype=="init") | .session_id' "$part" 2>/dev/null | head -1)
     else
       [ -n "$sid" ] || break
-      ( cd "$proj" && CLAUDE_CONFIG_DIR="$cfg" timeout "$LIMIT" claude -p --resume "$sid" "$msg" "${base[@]}" ) >"$part" 2>&1 </dev/null
+      ( cd "$proj" && HOME="$home" CLAUDE_CONFIG_DIR="$cfg" timeout "$LIMIT" claude -p --resume "$sid" "$msg" "${base[@]}" ) >"$part" 2>&1 </dev/null
     fi
     cat "$part" >>"$out"
   done < <(split_messages "$txt")
@@ -230,9 +246,15 @@ untsv() {
 }
 
 # 고친 파일이 샌드박스 밖인가. 상대경로는 프로젝트 폴더 기준이라 안쪽이다.
+# 시험용 홈(home/) 안은 link_home 이 진짜 홈으로 건 링크라 밖이다. .claude 만 시험용이다.
 outside_sandbox() { # <샌드박스> <경로>
   case "$2" in
-    /*) case "$2" in "$1"/*) return 1 ;; *) return 0 ;; esac ;;
+    /*) case "$2" in
+          "$1"/home/.claude/*) return 1 ;;
+          "$1"/home/*)         return 0 ;;
+          "$1"/*)              return 1 ;;
+          *)                   return 0 ;;
+        esac ;;
     *)  return 1 ;;
   esac
 }
@@ -916,7 +938,7 @@ TMO
 run_once() { # <케이스이름> <규칙파일> <프롬프트파일>
   local name="$1" rule="$2" txt="$3"
   local sandbox cfg proj out before
-  sandbox=$(mktemp -d); cfg="$sandbox/.claude"; proj="$sandbox/proj"
+  sandbox=$(mktemp -d); cfg="$sandbox/home/.claude"; proj="$sandbox/proj"
   # 중간에 멈춰도 로그인 정보 사본을 지울 수 있게, 로그인 정보를 넣기 전에 이 폴더를 적어 둔다
   printf '%s\n' "$sandbox" >> "$SANDBOXES"
   mkdir -p "$cfg" "$proj"
@@ -928,6 +950,13 @@ run_once() { # <케이스이름> <규칙파일> <프롬프트파일>
     copy=(--copy)
   fi
   rm -f "$sandbox/.lt" "$sandbox/.lk"
+  # 링크를 못 만드는 Windows 에서는 git 설정만 넣는다. 다른 Windows 프로그램은 HOME 이 아니라
+  # USERPROFILE·APPDATA 를 보고, 그 둘은 안 바꾸므로 진짜 홈을 그대로 쓴다
+  if [ "${#copy[@]}" -eq 0 ]; then
+    link_home "$sandbox/home" || { printf 'E:시험용 홈을 못 만듦 (%s)\n' "$sandbox"; return; }
+  elif [ -f "$HOME/.gitconfig" ]; then
+    cp "$HOME/.gitconfig" "$sandbox/home/.gitconfig"
+  fi
   # --yes 는 묻는 훅을 건너뛴다. 케이스가 훅을 재려면 규칙의 "훅" 에 적은 이름을 --hook 으로 넘긴다.
   # install.sh 가 모르는 이름이면 install.sh 가 실패해 아래 설치 오류로 잡힌다.
   local -a hooks=() hk
@@ -1058,7 +1087,7 @@ SANDBOXES=$(mktemp)
 scrub_creds() {
   local sb
   while IFS= read -r sb; do
-    [ -n "$sb" ] && rm -f "$sb/.claude/.credentials.json"
+    [ -n "$sb" ] && rm -f "$sb/home/.claude/.credentials.json"
   done < "$SANDBOXES"
   rm -f "$SANDBOXES"
 }

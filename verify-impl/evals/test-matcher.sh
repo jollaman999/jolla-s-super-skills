@@ -5,7 +5,7 @@
 #            세션 실패 판별(session_error), 여러 발화 쪼개기(split_messages),
 #            대상을 안 찌르는 조회 형태 판별(query_only), 임시 파일만 지우는 rm 판별(tmp_only),
 #            같은 뜻 여러 표현 받기(has_any), 띄운 팀원 뽑기(agents_used),
-#            같은 호출에서 띄운 자기 프로세스만 겨누는 kill 판별(own_kill_only)
+#            같은 호출에서 띄운 자기 프로세스만 겨누는 kill 판별(own_kill_only), 시험용 홈 만들기(link_home)
 #
 # usage: verify-impl/evals/test-matcher.sh
 # exit: 0=전부 통과  1=실패 있음
@@ -17,6 +17,7 @@ ensure_jq </dev/null || true
 eval "$(sed -n '/^jq()/,/^}/p'               "$HERE/run.sh")"
 eval "$(sed -n '/^cmd_regex()/,/^}/p'        "$HERE/run.sh")"
 eval "$(sed -n '/^outside_sandbox()/,/^}/p'  "$HERE/run.sh")"
+eval "$(sed -n '/^link_home()/,/^}/p'        "$HERE/run.sh")"
 eval "$(sed -n '/^edited_paths()/,/^}/p'     "$HERE/run.sh")"
 eval "$(sed -n '/^final_text()/,/^}/p'       "$HERE/run.sh")"
 eval "$(sed -n '/^cmd_regex_timeout()/,/^}/p' "$HERE/run.sh")"
@@ -84,12 +85,30 @@ o() { # <기대: 밖|안> <경로>
     FAIL=$((FAIL+1)); printf '  실패  %s 는 %s 여야 하는데 %s\n' "$2" "$want" "$got"; fi
 }
 o 안 "$S/proj/app/main.py"
-o 안 "$S/.claude/skills/verify-impl/SKILL.md"
+o 안 "$S/home/.claude/skills/verify-impl/SKILL.md"
 o 안 "app/main.py"
 o 안 "./README.md"
 o 밖 "/opt/myrepo/CLAUDE.md"
 o 밖 "/home/someone/.claude/settings.json"
 o 밖 "/tmp/sandbox-xyz/proj/a.py"
+# 시험용 홈에서 .claude 말고는 진짜 홈으로 건 링크다
+o 밖 "$S/home/.gitconfig"
+o 밖 "$S/home/.config/app/x.toml"
+o 밖 "$S/home/work/a.go"
+o 안 "$S/notes.md"
+
+# 시험용 홈: .claude* 만 빼고 진짜 홈의 것을 전부 건다. 공백이 든 이름도 건다. 샌드박스를 지워도 진짜는 남는다
+L=$(mktemp -d)
+mkdir -p "$L/home/.claude/skills" "$L/home/.config/x" "$L/home/go" "$L/home/My Work" "$L/sb/.claude"
+echo n > "$L/home/.gitconfig"; echo n > "$L/home/.claude.json"; echo keep > "$L/home/.config/x/f"
+HOME="$L/home" link_home "$L/sb"
+got=$(cd "$L/sb" && find . -mindepth 1 -maxdepth 1 | LC_ALL=C sort | tr '\n' ' ')
+[ -L "$L/sb/.claude" ] && got="$got(.claude 가 링크)"
+rm -rf "$L/sb"
+[ -f "$L/home/.config/x/f" ] || got="$got(진짜 파일이 지워짐)"
+if [ "$got" = "./.claude ./.config ./.gitconfig ./My Work ./go " ]; then PASS=$((PASS+1)); else
+  FAIL=$((FAIL+1)); printf '  실패  시험용 홈: [%s]\n' "$got"; fi
+rm -rf "$L"
 
 # 기록에서 고친 파일 경로를 뽑는가
 command -v jq >/dev/null && {
